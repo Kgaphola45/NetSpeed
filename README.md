@@ -74,7 +74,8 @@ A high-performance, seamless network speed monitor built specifically for Window
       - **Windows 11 Fluent (Dark)**: Mint (`#38E1B0`) and Amber (`#FFA447`) with crisp white values.
       - **Windows 11 Light (High Contrast)**: Forest Emerald (`#00875A`) and Burnt Orange (`#D9531E`) with deep charcoal text (`#1A1A1A`).
       - **Ocean (Blue & Purple)**, **Clean Monochrome (White & Silver)**, or **Cyber Neon (Mint & Pink)**.
-    - **Layout**: Switch between 2 Rows (Stacked) and 1 Row (Inline horizontal).
+    - **Layout**: Switch between 2 Rows (Stacked) and 1 Row (Inline horizontal), plus an optional **Taskbar Speed Bar** (subtle dual-color horizontal saturation fill scaled to your **ISP Plan Speed**, e.g. `100 Mbps` or `1 Gbps`).
+    - **Global Hotkeys & CLI Automation**: Optional global shortcuts (`Ctrl+Alt+N` Dashboard, `Ctrl+Alt+M` Mini Dashboard, `Ctrl+Alt+D` Diagnostics, `Ctrl+Alt+W` Toggle Widget) and single-instance Named Pipe CLI commands (`--toggle-widget`, `--toggle-mini-dashboard`, `--open-dashboard`, `--run-diagnostics`, `--flush-dns`, `--check-health`, `--snap`).
     - **Text Size (DPI Scaling)**: Choose between **Compact (Small)**, **Standard (Default)**, or **Large (1440p / 4K)** for optimal readability across any monitor resolution.
     - **Widget Opacity**: Adjust transparency to blend into custom wallpapers or tools like *TranslucentTB* (**100% Solid**, **85% Subtle Glass**, **70% Translucent**, **50% Minimal/Ghost**).
     - **Refresh Interval**: 0.5s (Fast), 1.0s (Normal), or 2.0s (Battery Saver).

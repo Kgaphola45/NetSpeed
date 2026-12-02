@@ -259,29 +259,48 @@ data cap:
 
 
 --------------------------------------------------------------------------------
-9. FLOATING MINI DASHBOARD & ADVANCED ANALYTICS WINDOW
+9. UNIFIED MAIN APPLICATION WINDOW & FLOATING MINI DASHBOARD
 --------------------------------------------------------------------------------
+- Unified Windows 11 Fluent Main Application Window (Single-Window Navigation):
+  Accessible via Right-Click -> Open NetSpeedTaskbar Dashboard... (or any
+  Diagnostics, Traffic, Alerts, Settings, Event History, or About menu item,
+  plus Double-Click / Middle-Click shortcut). Uses single-instance window
+  management so all pages render inside ONE window with Dark & Light themes,
+  persistent left sidebar, consistent top header, and live bottom status bar:
+  * Overview: Live Download/Upload speeds, Latency, Packet Loss, Jitter,
+    Quality Score, Active Adapter, real-time Bandwidth Graph, Today/Monthly
+    consumption, and Top Bandwidth-Consuming Applications.
+  * Diagnostics: Real asynchronous in-page tests (Internet Connection Test,
+    Gateway Ping, External Latency, Packet Loss, DNS Resolution, DNS Benchmark
+    comparing System DNS vs Cloudflare/Google/Quad9/OpenDNS, Traceroute, and
+    6-step Full Diagnostic Report) with Cancel and Copy Report.
+  * Traffic Analytics: Today/Monthly usage, Data Cap progress bar, ranked
+    per-app Download/Upload consumption, search filter, 31-day Daily History,
+    CSV export, and period reset.
+  * Connections: Live asynchronous Active TCP Connections table showing
+    Process, PID, Local Endpoint, Remote Endpoint, and State with search and
+    Established/All filter.
+  * Wi-Fi & Adapters: Active adapter & Wi-Fi diagnostics (SSID, Signal %/dBm,
+    Band/Channel, Link Speed, IPv4, Gateway, DNS), full adapter list, Flush
+    DNS, and on-demand Public IP lookup.
+  * Event History: Filterable (All/Errors/Warnings/Info) timestamped log of
+    disconnections, outages, adapter changes, restorations, and alerts.
+  * Alerts: In-page configuration for Latency, Packet Loss, Low Speed,
+    Disconnect Duration, 3-Layer Outage alerts, Data Cap, Cooldown, and Test
+    Notification.
+  * Settings: Full in-page control for Widget Themes, Layout, Text Size,
+    Opacity, Refresh Interval, Speed Unit, Ping Target, Startup, Auto-Dock,
+    Fullscreen Auto-Hide, Click-Through, System Tray Icon, and Factory Reset.
+  * About: Application version, publisher, copyright, licence, update/repo
+    info, and Open Config Folder shortcut.
 - Floating Mini Dashboard (Compact Always-On Window):
   Optional translucent, draggable Windows 11 dark floating window designed for
   auto-hide taskbars or secondary monitors without a taskbar:
   * Displays live Download & Upload speeds, Connection Status, Quality Score
     badge, Ping, Packet Loss %, Jitter, and a live 30-second dual-color
     sparkline graph.
-  * Saves its position automatically across restarts, includes a 1-click Stats
-    button to launch Advanced Analytics, and toggles via Right-Click ->
-    Floating Mini Dashboard (or Double/Middle-Click shortcut).
-- Advanced Analytics Window (4 Live Views):
-  Dedicated resizable Windows 11 dark analytics hub accessible via Right-Click
-  -> Advanced Analytics... (or from the Mini Dashboard):
-  * Bandwidth Tab: Live rolling 180-sample dual-color filled area + line graph
-    for Download and Upload speeds, with peak/average KPIs and dynamic scaling.
-  * Latency Tab: Live rolling 180-sample Latency (ms) and Packet Loss (%) graph
-    with Min/Avg/Max latency, Jitter, and DNS resolution stats.
-  * App Usage Tab: Ranked top applications for This Month or Today with
-    dual-color Download/Upload bars and quick jump to the full history viewer.
-  * Network Events Tab: Visual color-coded event timeline bar and filterable
-    session log (All / Errors / Warnings / Info) tracking adapter changes,
-    health outages/recoveries, and triggered Smart Alerts.
+  * Saves its position automatically across restarts and toggles via
+    Right-Click -> Traffic & Bandwidth -> Floating Mini Dashboard.
 
 
 --------------------------------------------------------------------------------
@@ -326,6 +345,10 @@ data cap:
 - Layout Modes:
   * 2 Rows (Stacked) [Default]
   * 1 Row (Inline horizontal)
+- Taskbar Speed Bar / Progress Fill (Optional):
+  Subtle 2.5px dual-color horizontal saturation bar beneath the speed numbers
+  scaled to your ISP plan speed (presets from 25 Mbps to 2.5 Gbps, or custom
+  Mbps) so bandwidth saturation is immediately visible in peripheral vision.
 - Text Size (DPI Scaling):
   * Compact (Small)
   * Standard (Default)
@@ -349,6 +372,22 @@ data cap:
   Lets all mouse clicks pass straight through the widget to whatever is
   underneath. Automatically enables the System Tray Icon when turned on so you
   always retain full access to the settings menu.
+- Global Hotkeys & CLI Automation (Named Pipe IPC):
+  * Optional system-wide hotkeys (enable via Application -> Settings or
+    Unified Dashboard -> Settings):
+      Ctrl+Alt+N : Open / Focus Unified Dashboard
+      Ctrl+Alt+M : Toggle Floating Mini Dashboard
+      Ctrl+Alt+D : Run Full Network Diagnostics
+      Ctrl+Alt+W : Toggle Floating Taskbar Widget
+  * CLI Automation Flags (forwarded to the running instance via per-user
+    Named Pipe IPC with zero duplicate instances):
+      NetSpeedTaskbar.exe --toggle-widget
+      NetSpeedTaskbar.exe --toggle-mini-dashboard
+      NetSpeedTaskbar.exe --open-dashboard
+      NetSpeedTaskbar.exe --run-diagnostics
+      NetSpeedTaskbar.exe --flush-dns
+      NetSpeedTaskbar.exe --check-health
+      NetSpeedTaskbar.exe --snap
 - System Tray Icon Toggle & Tray-Only Mode:
   * Enable "Show System Tray Icon" to add a persistent NetSpeed icon in the
     Windows notification area with a live download/upload/quality tooltip.

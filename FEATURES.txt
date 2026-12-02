@@ -76,14 +76,35 @@ bandwidth consumers, latency monitoring, and data cap alerts.
 - Switchable Speed Units:
   * Bytes/s (KB/s, MB/s, GB/s) - ideal for file downloads and transfers.
   * Bits/s (Kbps, Mbps, Gbps) - matches ISP speed ratings.
-- Intelligent Network Adapter Selection:
-  * Auto (Active Gateway) [Default]: Automatically detects your active physical
-    internet adapter while filtering out virtual adapters (WSL, Hyper-V,
-    vEthernet, VMware, VirtualBox, TAP, Tailscale, ZeroTier, Npcap, WFP,
-    loopback, and tunnel interfaces).
-  * All Physical Adapters: Sums traffic across all active physical interfaces.
-  * Specific Adapter: Pin monitoring to any individual adapter (Wi-Fi, Ethernet,
-    etc.) dynamically detected on the system.
+- Intelligent Network Adapter Selection & VPN / Virtual Classification:
+  * Categorizes interfaces into [Physical], [VPN] (WireGuard, OpenVPN, Wintun,
+    NordLynx, Mullvad, ProtonVPN, AnyConnect, Fortinet, GlobalProtect,
+    Cloudflare WARP, Tailscale, ZeroTier, PPP/Tunnel), and [Virtual] (Hyper-V,
+    vEthernet, WSL, VMware, VirtualBox, TAP-Windows, Npcap, WFP).
+  * Auto (Active Gateway) [Default]: Automatically selects the active physical
+    gateway adapter first (preventing VPN double-counting), falling back to an
+    active VPN gateway if no physical gateway is present.
+  * All Physical Adapters: Sums traffic across active physical adapters only
+    (excluding VPN tunnels and hypervisor bridges to prevent double-counting).
+  * Specific Adapter: Pin monitoring to any individual adapter (including VPN
+    tunnels) dynamically detected on the system, with [VPN]/[Virtual] tags.
+- Monitoring Accuracy & Reliability:
+  * Measured vs. Estimated Distinction: Traffic Analytics and Overview clearly
+    label interface totals as exact NIC byte counters (IPv4 + IPv6 combined via
+    GetIPStatistics) and per-application breakdowns (and CSV exports) as
+    socket/process I/O estimates.
+  * IPv4 & IPv6 Consistency: Measures combined IPv4 + IPv6 NIC traffic and
+    displays both Local IPv4, Local IPv6 (global preferred), Gateway, and
+    IPv4/IPv6 DNS servers in Wi-Fi & Adapters and Connection Information.
+  * Counter-Reset & Interface-Change Protection: Tracks active interface IDs
+    every tick and guards counter wraps/driver resets and >2.5 GB/s glitches so
+    switching Wi-Fi/Ethernet/VPN never injects fake GB spikes.
+  * Sleep / Resume Recovery: Hooks SystemEvents.PowerModeChanged to flush state
+    on Suspend and cleanly re-baseline NIC counters, process I/O snapshots,
+    monitor layout, and health probes on Resume.
+  * Idle Midnight & Monthly Rollover: Rolls over Daily and Monthly totals and
+    data-cap alert states immediately across date/month boundaries even when
+    0 bytes are transferred while idle.
 - Configurable Refresh Interval:
   * Fast (0.5s)
   * Normal (1.0s)
@@ -345,6 +366,10 @@ data cap:
 - Layout Modes:
   * 2 Rows (Stacked) [Default]
   * 1 Row (Inline horizontal)
+- Taskbar Speed Bar / Progress Fill (Optional):
+  Subtle 2.5px dual-color horizontal saturation bar beneath the speed numbers
+  scaled to your ISP plan speed (presets from 25 Mbps to 2.5 Gbps, or custom
+  Mbps) so bandwidth saturation is immediately visible in peripheral vision.
 - Text Size (DPI Scaling):
   * Compact (Small)
   * Standard (Default)
@@ -368,6 +393,22 @@ data cap:
   Lets all mouse clicks pass straight through the widget to whatever is
   underneath. Automatically enables the System Tray Icon when turned on so you
   always retain full access to the settings menu.
+- Global Hotkeys & CLI Automation (Named Pipe IPC):
+  * Optional system-wide hotkeys (enable via Application -> Settings or
+    Unified Dashboard -> Settings):
+      Ctrl+Alt+N : Open / Focus Unified Dashboard
+      Ctrl+Alt+M : Toggle Floating Mini Dashboard
+      Ctrl+Alt+D : Run Full Network Diagnostics
+      Ctrl+Alt+W : Toggle Floating Taskbar Widget
+  * CLI Automation Flags (forwarded to the running instance via per-user
+    Named Pipe IPC with zero duplicate instances):
+      NetSpeedTaskbar.exe --toggle-widget
+      NetSpeedTaskbar.exe --toggle-mini-dashboard
+      NetSpeedTaskbar.exe --open-dashboard
+      NetSpeedTaskbar.exe --run-diagnostics
+      NetSpeedTaskbar.exe --flush-dns
+      NetSpeedTaskbar.exe --check-health
+      NetSpeedTaskbar.exe --snap
 - System Tray Icon Toggle & Tray-Only Mode:
   * Enable "Show System Tray Icon" to add a persistent NetSpeed icon in the
     Windows notification area with a live download/upload/quality tooltip.

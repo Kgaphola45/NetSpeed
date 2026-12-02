@@ -3,23 +3,23 @@
     "Version":  "2.0.0",
     "BuildType":  "UNSIGNED_DEV_BUILD",
     "Publisher":  "UNSET",
-    "BuiltAtUtc":  "2026-12-02T15:57:31.3486811Z",
+    "BuiltAtUtc":  "2026-12-02T16:31:27.6274400Z",
     "PortableZip":  {
                         "File":  "NetSpeedTaskbar-v2.0.0-win-x64.zip",
-                        "Sha256":  "6aa31cb91eace13376b680b627fda0055e157b6fcba09283dac4d534c5f3c42a"
+                        "Sha256":  "55346b6a17a7c7720e28c9fb4f7446bcec58f22a31d3474c5e1451349032e25b"
                     },
     "SetupExe":  null,
     "Files":  [
                   {
                       "File":  "FEATURES.txt",
-                      "SizeBytes":  23513,
-                      "Sha256":  "b06453623378f5d229a505e662e33b102a35e8cb2b3e7aa8da1d94971ebf53ff",
+                      "SizeBytes":  25830,
+                      "Sha256":  "fd5d3d3118849a9d8a16bffc5bdf64965e73cd7eb08e06a6636fe0b3e4104636",
                       "Signature":  "UnknownError"
                   },
                   {
                       "File":  "Install-NetSpeedTaskbar.exe",
                       "SizeBytes":  101376,
-                      "Sha256":  "116eaed8770b377a9247d2ae4b49d38c39b897670127762b4c9c0bc7aab1e2bf",
+                      "Sha256":  "14dd142c995c1186034fa25e3026a8f7a5db72ca1261aff3b03474bb13f44867",
                       "Signature":  "NotSigned"
                   },
                   {
@@ -36,20 +36,20 @@
                   },
                   {
                       "File":  "NetSpeedTaskbar.exe",
-                      "SizeBytes":  653824,
-                      "Sha256":  "1e3faed71b46db35b3d399a6140d9719ed43371521454d95aa1106d293788d89",
+                      "SizeBytes":  554496,
+                      "Sha256":  "6180a0cb47bc837b712974224ae77cd426fdfd5a5b01cd21f93209a246e3efb0",
                       "Signature":  "NotSigned"
                   },
                   {
                       "File":  "README.md",
-                      "SizeBytes":  17624,
-                      "Sha256":  "1bcf16cb829dac8e0034d34cd6a0d57bc2c696a29dd676e201206c87e6cbea46",
+                      "SizeBytes":  18500,
+                      "Sha256":  "28cd8c9cc15cc70a1bc0f311085c5f60e78220152d744b77e74c96cf04b6eae0",
                       "Signature":  "UnknownError"
                   },
                   {
                       "File":  "Reset-NetSpeedTaskbar.exe",
                       "SizeBytes":  96768,
-                      "Sha256":  "b09f3315608c3582d6a9caceca0e8fb2a8362a7f4577b7c4dc0902639888c2b6",
+                      "Sha256":  "b4004413bb08e51a11cb63a1564e6df9f0fbf17a5a27675df634cc14ed07e605",
                       "Signature":  "NotSigned"
                   },
                   {
@@ -61,7 +61,7 @@
                   {
                       "File":  "Uninstall-NetSpeedTaskbar.exe",
                       "SizeBytes":  104960,
-                      "Sha256":  "52864623c1895d2e90f432434f17b963af6336685e919091ee5649c82abcb292",
+                      "Sha256":  "174fabf71fd2db6bdb9b6118058b0d93d888ba37479244d549a55e543ed89359",
                       "Signature":  "NotSigned"
                   },
                   {
