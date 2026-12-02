@@ -1706,7 +1706,8 @@ $tipHealthDnsDot  = $win.FindName('TipHealthDnsDot')
 $tipHealthDnsText = $win.FindName('TipHealthDnsText')
 $healthStatusDot  = $win.FindName('HealthStatusDot')
 $tipLiveSpeed     = $win.FindName('TipLiveSpeed')
-$tipTopConsumer  = $win.FindName('TipTopConsumer')
+$tipTopConsumer   = $win.FindName('TipTopConsumer')
+$tipTopMonthApp   = $win.FindName('TipTopMonthApp')
 $tipSessionDown  = $win.FindName('TipSessionDown')
 $tipSessionUp    = $win.FindName('TipSessionUp')
 $tipTodayUsage   = $win.FindName('TipTodayUsage')
@@ -3015,6 +3016,723 @@ $menuTopConsumers.Items.Add($itemOpenResmon) | Out-Null
 $menu.Items.Add($menuTopConsumers) | Out-Null
 
 # ------------------------------------------------------------------------------
+# 9b. Per-App Usage History Viewer Window & Right-Click Submenu
+# ------------------------------------------------------------------------------
+function Show-AppUsageHistoryWindow([string]$initialTab = 'Monthly') {
+    if ($script:appHistoryWindow -and $script:appHistoryWindow.IsLoaded) {
+        try {
+            $script:appHistoryWindow.Activate() | Out-Null
+            if ($script:appHistoryRefreshAction) { & $script:appHistoryRefreshAction }
+            return
+        } catch {
+            $script:appHistoryWindow = $null
+        }
+    }
+
+    $histXaml = @"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="NetSpeedTaskbar - Per-App Data Usage History"
+        Width="660" Height="560"
+        MinWidth="540" MinHeight="420"
+        WindowStartupLocation="CenterScreen"
+        Background="#181818"
+        Foreground="#F2F2F2"
+        FontFamily="Segoe UI Variable Text, Segoe UI"
+        SnapsToDevicePixels="True">
+    <Window.Resources>
+        <Style x:Key="PillBtn" TargetType="Button">
+            <Setter Property="Background" Value="#252525"/>
+            <Setter Property="Foreground" Value="#C8D6E5"/>
+            <Setter Property="BorderBrush" Value="#2EFFFFFF"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="12,6"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border Name="Bd" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="6" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#323232"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="SmallBtn" TargetType="Button" BasedOn="{StaticResource PillBtn}">
+            <Setter Property="Padding" Value="9,4"/>
+            <Setter Property="FontSize" Value="11"/>
+        </Style>
+    </Window.Resources>
+
+    <Grid Margin="18,16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- Header & Period Switcher -->
+        <Grid Grid.Row="0" Margin="0,0,0,12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <StackPanel Grid.Column="0">
+                <TextBlock Text="Per-App Data Usage History" FontSize="18" FontWeight="SemiBold" Foreground="#FFFFFF"/>
+                <TextBlock Name="HistSubtitle" Text="This Month" FontSize="11" Foreground="#8FA3B8" Margin="0,2,0,0"/>
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                <Button Name="BtnTabToday" Content="Today" Style="{StaticResource PillBtn}" Margin="0,0,6,0"/>
+                <Button Name="BtnTabMonth" Content="This Month" Style="{StaticResource PillBtn}" Margin="0,0,6,0"/>
+                <Button Name="BtnTabDays"  Content="Daily Breakdown" Style="{StaticResource PillBtn}"/>
+            </StackPanel>
+        </Grid>
+
+        <!-- Summary KPI Cards -->
+        <Grid Grid.Row="1" Margin="0,0,0,12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="1.25*"/>
+            </Grid.ColumnDefinitions>
+
+            <Border Grid.Column="0" Background="#222222" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="8" Padding="11,9" Margin="0,0,8,0">
+                <StackPanel>
+                    <TextBlock Text="TOTAL USAGE" FontSize="9.5" Foreground="#8FA3B8" FontWeight="SemiBold"/>
+                    <TextBlock Name="KpiTotal" Text="0 B" FontSize="17" FontWeight="SemiBold" Foreground="#FFFFFF" Typography.NumeralAlignment="Tabular" Margin="0,2,0,0"/>
+                    <TextBlock Name="KpiCapNote" Text="" FontSize="9.5" Foreground="#8FA3B8" TextTrimming="CharacterEllipsis"/>
+                </StackPanel>
+            </Border>
+
+            <Border Grid.Column="1" Background="#222222" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="8" Padding="11,9" Margin="0,0,8,0">
+                <StackPanel>
+                    <TextBlock Text="DOWNLOAD" FontSize="9.5" Foreground="#8FA3B8" FontWeight="SemiBold"/>
+                    <TextBlock Name="KpiDown" Text="0 B" FontSize="17" FontWeight="SemiBold" Foreground="#38E1B0" Typography.NumeralAlignment="Tabular" Margin="0,2,0,0"/>
+                    <TextBlock Name="KpiDownPct" Text="0%" FontSize="9.5" Foreground="#8FA3B8"/>
+                </StackPanel>
+            </Border>
+
+            <Border Grid.Column="2" Background="#222222" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="8" Padding="11,9" Margin="0,0,8,0">
+                <StackPanel>
+                    <TextBlock Text="UPLOAD" FontSize="9.5" Foreground="#8FA3B8" FontWeight="SemiBold"/>
+                    <TextBlock Name="KpiUp" Text="0 B" FontSize="17" FontWeight="SemiBold" Foreground="#FFA447" Typography.NumeralAlignment="Tabular" Margin="0,2,0,0"/>
+                    <TextBlock Name="KpiUpPct" Text="0%" FontSize="9.5" Foreground="#8FA3B8"/>
+                </StackPanel>
+            </Border>
+
+            <Border Grid.Column="3" Background="#222222" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="8" Padding="11,9">
+                <StackPanel>
+                    <TextBlock Text="TOP CONSUMER" FontSize="9.5" Foreground="#8FA3B8" FontWeight="SemiBold"/>
+                    <TextBlock Name="KpiTopApp" Text="--" FontSize="14" FontWeight="SemiBold" Foreground="#60CDFF" TextTrimming="CharacterEllipsis" Margin="0,3,0,0"/>
+                    <TextBlock Name="KpiTopVal" Text="No data yet" FontSize="9.5" Foreground="#8FA3B8" Typography.NumeralAlignment="Tabular"/>
+                </StackPanel>
+            </Border>
+        </Grid>
+
+        <!-- Search & Sort Controls -->
+        <Grid Grid.Row="2" Margin="0,0,0,10">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                <Button Name="BtnBackToDays" Content="Back to Days" Style="{StaticResource SmallBtn}" Margin="0,0,8,0" Visibility="Collapsed"/>
+                <Border Background="#222222" BorderBrush="#2EFFFFFF" BorderThickness="1" CornerRadius="6" Padding="8,4" Width="220">
+                    <Grid>
+                        <TextBlock Name="SearchPlaceholder" Text="Filter applications..." Foreground="#6C7F94" FontSize="11.5" IsHitTestVisible="False" VerticalAlignment="Center"/>
+                        <TextBox Name="TxtSearch" Background="Transparent" BorderThickness="0" Foreground="#FFFFFF" CaretBrush="#FFFFFF" FontSize="11.5" VerticalAlignment="Center"/>
+                    </Grid>
+                </Border>
+            </StackPanel>
+            <StackPanel Name="SortPanel" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                <TextBlock Text="Sort:" FontSize="11" Foreground="#8FA3B8" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                <Button Name="BtnSortTotal" Content="Total"    Style="{StaticResource SmallBtn}" Margin="0,0,4,0"/>
+                <Button Name="BtnSortDown"  Content="Download" Style="{StaticResource SmallBtn}" Margin="0,0,4,0"/>
+                <Button Name="BtnSortUp"    Content="Upload"   Style="{StaticResource SmallBtn}"/>
+            </StackPanel>
+        </Grid>
+
+        <!-- Legend -->
+        <StackPanel Grid.Row="3" Orientation="Horizontal" Margin="2,0,0,6">
+            <Ellipse Width="7" Height="7" Fill="#38E1B0" Margin="0,0,5,0" VerticalAlignment="Center"/>
+            <TextBlock Text="Download" FontSize="10" Foreground="#8FA3B8" Margin="0,0,14,0"/>
+            <Ellipse Width="7" Height="7" Fill="#FFA447" Margin="0,0,5,0" VerticalAlignment="Center"/>
+            <TextBlock Text="Upload" FontSize="10" Foreground="#8FA3B8" Margin="0,0,14,0"/>
+            <TextBlock Name="LblRowCount" Text="" FontSize="10" Foreground="#6C7F94"/>
+        </StackPanel>
+
+        <!-- Scrollable App / Daily List -->
+        <Border Grid.Row="4" Background="#1E1E1E" BorderBrush="#20FFFFFF" BorderThickness="1" CornerRadius="8" Padding="6">
+            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                <StackPanel Name="UsageListPanel"/>
+            </ScrollViewer>
+        </Border>
+
+        <!-- Footer Actions -->
+        <Grid Grid.Row="5" Margin="0,12,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <StackPanel Grid.Column="0" Orientation="Horizontal">
+                <Button Name="BtnExportCsv" Content="Export CSV..." Style="{StaticResource SmallBtn}" Margin="0,0,8,0"/>
+                <Button Name="BtnResetPeriod" Content="Reset Period" Style="{StaticResource SmallBtn}" Margin="0,0,8,0"/>
+                <Button Name="BtnRefreshHist" Content="Refresh" Style="{StaticResource SmallBtn}"/>
+            </StackPanel>
+            <Button Name="BtnCloseHist" Grid.Column="1" Content="Close" Style="{StaticResource PillBtn}" Padding="18,5"/>
+        </Grid>
+    </Grid>
+</Window>
+"@
+
+    $hReader = [System.Xml.XmlReader]::Create([System.IO.StringReader]::new($histXaml))
+    $hWin = [System.Windows.Markup.XamlReader]::Load($hReader)
+    $script:appHistoryWindow = $hWin
+
+    $histSubtitle      = $hWin.FindName('HistSubtitle')
+    $btnTabToday       = $hWin.FindName('BtnTabToday')
+    $btnTabMonth       = $hWin.FindName('BtnTabMonth')
+    $btnTabDays        = $hWin.FindName('BtnTabDays')
+    $kpiTotal          = $hWin.FindName('KpiTotal')
+    $kpiCapNote        = $hWin.FindName('KpiCapNote')
+    $kpiDown           = $hWin.FindName('KpiDown')
+    $kpiDownPct        = $hWin.FindName('KpiDownPct')
+    $kpiUp             = $hWin.FindName('KpiUp')
+    $kpiUpPct          = $hWin.FindName('KpiUpPct')
+    $kpiTopApp         = $hWin.FindName('KpiTopApp')
+    $kpiTopVal         = $hWin.FindName('KpiTopVal')
+    $btnBackToDays     = $hWin.FindName('BtnBackToDays')
+    $txtSearch         = $hWin.FindName('TxtSearch')
+    $searchPlaceholder = $hWin.FindName('SearchPlaceholder')
+    $sortPanel         = $hWin.FindName('SortPanel')
+    $btnSortTotal      = $hWin.FindName('BtnSortTotal')
+    $btnSortDown       = $hWin.FindName('BtnSortDown')
+    $btnSortUp         = $hWin.FindName('BtnSortUp')
+    $lblRowCount       = $hWin.FindName('LblRowCount')
+    $usageListPanel    = $hWin.FindName('UsageListPanel')
+    $btnExportCsv      = $hWin.FindName('BtnExportCsv')
+    $btnResetPeriod    = $hWin.FindName('BtnResetPeriod')
+    $btnRefreshHist    = $hWin.FindName('BtnRefreshHist')
+    $btnCloseHist      = $hWin.FindName('BtnCloseHist')
+
+    $state = @{
+        Tab         = if ($initialTab -in 'Daily','Monthly','Days') { $initialTab } else { 'Monthly' }
+        SortBy      = 'Total'
+        SelectedDay = $null
+    }
+
+    $bActiveBg   = $brushConverter.ConvertFromString('#2B4C7E')
+    $bActiveBd   = $brushConverter.ConvertFromString('#60CDFF')
+    $bIdleBg     = $brushConverter.ConvertFromString('#252525')
+    $bIdleBd     = $brushConverter.ConvertFromString('#2EFFFFFF')
+    $bCardBg     = $brushConverter.ConvertFromString('#242424')
+    $bCardBd     = $brushConverter.ConvertFromString('#1CFFFFFF')
+    $bTrackBg    = $brushConverter.ConvertFromString('#26FFFFFF')
+    $bDownBrush  = $brushConverter.ConvertFromString('#38E1B0')
+    $bUpBrush    = $brushConverter.ConvertFromString('#FFA447')
+    $bWhite      = $brushConverter.ConvertFromString('#FFFFFF')
+    $bMuted      = $brushConverter.ConvertFromString('#8FA3B8')
+    $bSubtle     = $brushConverter.ConvertFromString('#6C7F94')
+    $bAccent     = $brushConverter.ConvertFromString('#60CDFF')
+    $arrowDown   = [char]0x2193
+    $arrowUp     = [char]0x2191
+
+    $renderView = {
+        Ensure-AppUsageRollover
+
+        # Style active tab buttons
+        foreach ($pair in @(
+            @{ Btn = $btnTabToday; Key = 'Daily' },
+            @{ Btn = $btnTabMonth; Key = 'Monthly' },
+            @{ Btn = $btnTabDays;  Key = 'Days' }
+        )) {
+            $isAct = ($state.Tab -eq $pair.Key)
+            $pair.Btn.Background  = if ($isAct) { $bActiveBg } else { $bIdleBg }
+            $pair.Btn.BorderBrush = if ($isAct) { $bActiveBd } else { $bIdleBd }
+            $pair.Btn.Foreground  = if ($isAct) { $bWhite } else { $bMuted }
+        }
+
+        foreach ($sp in @(
+            @{ Btn = $btnSortTotal; Key = 'Total' },
+            @{ Btn = $btnSortDown;  Key = 'Download' },
+            @{ Btn = $btnSortUp;    Key = 'Upload' }
+        )) {
+            $isAct = ($state.SortBy -eq $sp.Key)
+            $sp.Btn.Background  = if ($isAct) { $bActiveBg } else { $bIdleBg }
+            $sp.Btn.BorderBrush = if ($isAct) { $bActiveBd } else { $bIdleBd }
+            $sp.Btn.Foreground  = if ($isAct) { $bWhite } else { $bMuted }
+        }
+
+        $filterText = if ($txtSearch.Text) { $txtSearch.Text.Trim().ToLower() } else { '' }
+        $searchPlaceholder.Visibility = if ([string]::IsNullOrEmpty($txtSearch.Text)) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+
+        $usageListPanel.Children.Clear()
+
+        # Daily Breakdown overview mode (all days list)
+        if ($state.Tab -eq 'Days' -and -not $state.SelectedDay) {
+            $btnBackToDays.Visibility = [System.Windows.Visibility]::Collapsed
+            $sortPanel.Visibility     = [System.Windows.Visibility]::Collapsed
+            $btnResetPeriod.Visibility = [System.Windows.Visibility]::Collapsed
+            $histSubtitle.Text        = "Daily Breakdown (Click any day to inspect its per-app usage)"
+
+            $dayEntries = @()
+            # Include Today first
+            $todayRx = 0L; $todayTx = 0L
+            foreach ($kv in $script:AppUsage.Daily.GetEnumerator()) {
+                $todayRx += [long]$kv.Value.Rx; $todayTx += [long]$kv.Value.Tx
+            }
+            $todayTop = (Get-AppUsageSortedList $script:AppUsage.Daily 'Total') | Select-Object -First 1
+            $dayEntries += [PSCustomObject]@{
+                DateKey = $script:AppUsage.DailyDate
+                Label   = "$($script:AppUsage.DailyDate) (Today)"
+                Rx      = $todayRx
+                Tx      = $todayTx
+                Total   = $todayRx + $todayTx
+                TopApp  = if ($todayTop) { "$($todayTop.Name) ($(Format-DataSize $todayTop.Total))" } else { 'No data yet' }
+                IsToday = $true
+            }
+            foreach ($dk in ($script:AppUsage.DailyArchive.Keys | Sort-Object -Descending)) {
+                if ($dk -eq $script:AppUsage.DailyDate) { continue }
+                $dObj = $script:AppUsage.DailyArchive[$dk]
+                $dTop = (Get-AppUsageSortedList $dObj.Apps 'Total') | Select-Object -First 1
+                $dayEntries += [PSCustomObject]@{
+                    DateKey = $dk
+                    Label   = $dk
+                    Rx      = [long]$dObj.TotalRx
+                    Tx      = [long]$dObj.TotalTx
+                    Total   = [long]$dObj.TotalRx + [long]$dObj.TotalTx
+                    TopApp  = if ($dTop) { "$($dTop.Name) ($(Format-DataSize $dTop.Total))" } else { '--' }
+                    IsToday = $false
+                }
+            }
+
+            if ($filterText) {
+                $dayEntries = @($dayEntries | Where-Object { $_.Label.ToLower().Contains($filterText) -or $_.TopApp.ToLower().Contains($filterText) })
+            }
+
+            $sumRx = 0L; $sumTx = 0L; $maxDay = 1L
+            foreach ($de in $dayEntries) {
+                $sumRx += $de.Rx; $sumTx += $de.Tx
+                if ($de.Total -gt $maxDay) { $maxDay = $de.Total }
+            }
+            $sumTot = $sumRx + $sumTx
+            $kpiTotal.Text   = Format-DataSize $sumTot
+            $kpiCapNote.Text = "$($dayEntries.Count) recorded day(s)"
+            $kpiDown.Text    = Format-DataSize $sumRx
+            $kpiUp.Text      = Format-DataSize $sumTx
+            $kpiDownPct.Text = if ($sumTot -gt 0) { '{0:0.0}% of total' -f (($sumRx / [double]$sumTot) * 100) } else { '0%' }
+            $kpiUpPct.Text   = if ($sumTot -gt 0) { '{0:0.0}% of total' -f (($sumTx / [double]$sumTot) * 100) } else { '0%' }
+            $peakDay = $dayEntries | Sort-Object Total -Descending | Select-Object -First 1
+            $kpiTopApp.Text  = if ($peakDay -and $peakDay.Total -gt 0) { $peakDay.DateKey } else { '--' }
+            $kpiTopVal.Text  = if ($peakDay -and $peakDay.Total -gt 0) { "Peak day: $(Format-DataSize $peakDay.Total)" } else { 'No daily archive yet' }
+            $lblRowCount.Text = "$($dayEntries.Count) day(s)"
+
+            foreach ($de in $dayEntries) {
+                $card = New-Object System.Windows.Controls.Border
+                $card.Background      = $bCardBg
+                $card.BorderBrush     = $bCardBd
+                $card.BorderThickness = New-Object System.Windows.Thickness(1)
+                $card.CornerRadius    = New-Object System.Windows.CornerRadius(6)
+                $card.Padding         = New-Object System.Windows.Thickness(12, 8, 12, 8)
+                $card.Margin          = New-Object System.Windows.Thickness(2, 3, 2, 3)
+                $card.Cursor          = [System.Windows.Input.Cursors]::Hand
+                $card.Tag             = $de.DateKey
+
+                $card.Add_MouseLeftButtonUp({
+                    param($s, $e)
+                    $state.SelectedDay = [string]$s.Tag
+                    & $renderView
+                })
+
+                $sp = New-Object System.Windows.Controls.StackPanel
+                $topGrid = New-Object System.Windows.Controls.Grid
+                $topGrid.ColumnDefinitions.Add((New-Object System.Windows.Controls.ColumnDefinition))
+                $cRight = New-Object System.Windows.Controls.ColumnDefinition; $cRight.Width = [System.Windows.GridLength]::Auto
+                $topGrid.ColumnDefinitions.Add($cRight)
+
+                $tbDay = New-Object System.Windows.Controls.TextBlock
+                $tbDay.Text = $de.Label
+                $tbDay.FontSize = 12.5
+                $tbDay.FontWeight = [System.Windows.FontWeights]::SemiBold
+                $tbDay.Foreground = $bWhite
+                [System.Windows.Controls.Grid]::SetColumn($tbDay, 0)
+                $topGrid.Children.Add($tbDay) | Out-Null
+
+                $tbTot = New-Object System.Windows.Controls.TextBlock
+                $tbTot.Text = Format-DataSize $de.Total
+                $tbTot.FontSize = 12.5
+                $tbTot.FontWeight = [System.Windows.FontWeights]::SemiBold
+                $tbTot.Foreground = $bWhite
+                [System.Windows.Controls.Grid]::SetColumn($tbTot, 1)
+                $topGrid.Children.Add($tbTot) | Out-Null
+                $sp.Children.Add($topGrid) | Out-Null
+
+                # Dual bar
+                $barTrack = New-Object System.Windows.Controls.Border
+                $barTrack.Height = 5
+                $barTrack.Background = $bTrackBg
+                $barTrack.CornerRadius = New-Object System.Windows.CornerRadius(2.5)
+                $barTrack.Margin = New-Object System.Windows.Thickness(0, 5, 0, 5)
+                $barHost = New-Object System.Windows.Controls.StackPanel
+                $barHost.Orientation = [System.Windows.Controls.Orientation]::Horizontal
+                $rxW = [Math]::Max(0.0, ($de.Rx / [double]$maxDay) * 560.0)
+                $txW = [Math]::Max(0.0, ($de.Tx / [double]$maxDay) * 560.0)
+                if ($rxW -gt 0) {
+                    $bRx = New-Object System.Windows.Controls.Border; $bRx.Width = $rxW; $bRx.Height = 5; $bRx.Background = $bDownBrush; $bRx.CornerRadius = New-Object System.Windows.CornerRadius(2.5,0,0,2.5)
+                    $barHost.Children.Add($bRx) | Out-Null
+                }
+                if ($txW -gt 0) {
+                    $bTx = New-Object System.Windows.Controls.Border; $bTx.Width = $txW; $bTx.Height = 5; $bTx.Background = $bUpBrush; $bTx.CornerRadius = New-Object System.Windows.CornerRadius(0,2.5,2.5,0)
+                    $barHost.Children.Add($bTx) | Out-Null
+                }
+                $barTrack.Child = $barHost
+                $sp.Children.Add($barTrack) | Out-Null
+
+                $botGrid = New-Object System.Windows.Controls.Grid
+                $botGrid.ColumnDefinitions.Add((New-Object System.Windows.Controls.ColumnDefinition))
+                $cBr = New-Object System.Windows.Controls.ColumnDefinition; $cBr.Width = [System.Windows.GridLength]::Auto
+                $botGrid.ColumnDefinitions.Add($cBr)
+
+                $tbMeta = New-Object System.Windows.Controls.TextBlock
+                $tbMeta.Text = "Top app: $($de.TopApp)"
+                $tbMeta.FontSize = 10.5
+                $tbMeta.Foreground = $bAccent
+                [System.Windows.Controls.Grid]::SetColumn($tbMeta, 0)
+                $botGrid.Children.Add($tbMeta) | Out-Null
+
+                $tbBreakdown = New-Object System.Windows.Controls.TextBlock
+                $tbBreakdown.Text = "$arrowDown $(Format-DataSize $de.Rx)   $arrowUp $(Format-DataSize $de.Tx)"
+                $tbBreakdown.FontSize = 10.5
+                $tbBreakdown.Foreground = $bMuted
+                [System.Windows.Controls.Grid]::SetColumn($tbBreakdown, 1)
+                $botGrid.Children.Add($tbBreakdown) | Out-Null
+                $sp.Children.Add($botGrid) | Out-Null
+
+                $card.Child = $sp
+                $usageListPanel.Children.Add($card) | Out-Null
+            }
+            return
+        }
+
+        # Per-App Ranked List (Today, This Month, or Selected Archived Day)
+        $sortPanel.Visibility = [System.Windows.Visibility]::Visible
+        $activeMap = @{}
+        if ($state.Tab -eq 'Days' -and $state.SelectedDay) {
+            $btnBackToDays.Visibility  = [System.Windows.Visibility]::Visible
+            $btnResetPeriod.Visibility = [System.Windows.Visibility]::Collapsed
+            $histSubtitle.Text         = "Per-App Breakdown for $($state.SelectedDay)"
+            if ($state.SelectedDay -eq $script:AppUsage.DailyDate) {
+                $activeMap = $script:AppUsage.Daily
+            } elseif ($script:AppUsage.DailyArchive.ContainsKey($state.SelectedDay)) {
+                $activeMap = $script:AppUsage.DailyArchive[$state.SelectedDay].Apps
+            }
+        } elseif ($state.Tab -eq 'Daily') {
+            $btnBackToDays.Visibility  = [System.Windows.Visibility]::Collapsed
+            $btnResetPeriod.Visibility = [System.Windows.Visibility]::Visible
+            $btnResetPeriod.Content    = "Reset Today"
+            $histSubtitle.Text         = "Today ($($script:AppUsage.DailyDate))"
+            $activeMap                 = $script:AppUsage.Daily
+        } else {
+            $btnBackToDays.Visibility  = [System.Windows.Visibility]::Collapsed
+            $btnResetPeriod.Visibility = [System.Windows.Visibility]::Visible
+            $btnResetPeriod.Content    = "Reset Month"
+            $monthTitle = [DateTime]::Now.ToString('MMMM yyyy')
+            $histSubtitle.Text         = "This Month ($monthTitle)"
+            $activeMap                 = $script:AppUsage.Monthly
+        }
+
+        $rows = Get-AppUsageSortedList $activeMap $state.SortBy
+        $sumRx = 0L; $sumTx = 0L
+        foreach ($r in $rows) { $sumRx += $r.Rx; $sumTx += $r.Tx }
+        $sumTot = $sumRx + $sumTx
+
+        $kpiTotal.Text   = Format-DataSize $sumTot
+        $kpiDown.Text    = Format-DataSize $sumRx
+        $kpiUp.Text      = Format-DataSize $sumTx
+        $kpiDownPct.Text = if ($sumTot -gt 0) { '{0:0.0}% of total' -f (($sumRx / [double]$sumTot) * 100) } else { '0%' }
+        $kpiUpPct.Text   = if ($sumTot -gt 0) { '{0:0.0}% of total' -f (($sumTx / [double]$sumTot) * 100) } else { '0%' }
+
+        $capBytes = Get-DataCapBytes
+        if ($capBytes -gt 0 -and (($state.Tab -eq 'Monthly' -and $script:Config.DataCapPeriod -ne 'Daily') -or ($state.Tab -eq 'Daily' -and $script:Config.DataCapPeriod -eq 'Daily'))) {
+            $capPct = ($sumTot / $capBytes) * 100.0
+            $kpiCapNote.Text = ('{0:0.1}% of {1} cap' -f $capPct, (Get-DataCapDisplay))
+        } else {
+            $kpiCapNote.Text = "$($rows.Count) tracked app(s)"
+        }
+
+        $topRow = $rows | Select-Object -First 1
+        if ($topRow) {
+            $kpiTopApp.Text = $topRow.Name
+            $kpiTopVal.Text = ('{0} ({1:0.1}%)' -f (Format-DataSize $topRow.Total), $topRow.Pct)
+        } else {
+            $kpiTopApp.Text = '--'
+            $kpiTopVal.Text = 'Collecting traffic...'
+        }
+
+        if ($filterText) {
+            $rows = @($rows | Where-Object { $_.Name.ToLower().Contains($filterText) -or $_.Exe.ToLower().Contains($filterText) })
+        }
+
+        $lblRowCount.Text = "$($rows.Count) application(s)"
+
+        if ($rows.Count -eq 0) {
+            $emptyTb = New-Object System.Windows.Controls.TextBlock
+            $emptyTb.Text = "No per-app network usage recorded for this period yet.`nKeep NetSpeedTaskbar running and usage will populate automatically."
+            $emptyTb.Foreground = $bMuted
+            $emptyTb.FontSize = 12
+            $emptyTb.TextAlignment = [System.Windows.TextAlignment]::Center
+            $emptyTb.Margin = New-Object System.Windows.Thickness(20, 60, 20, 20)
+            $usageListPanel.Children.Add($emptyTb) | Out-Null
+            return
+        }
+
+        $maxTotal = [Math]::Max(1L, ($rows | Measure-Object -Property Total -Maximum).Maximum)
+        $rank = 0
+        foreach ($r in $rows) {
+            $rank++
+            $card = New-Object System.Windows.Controls.Border
+            $card.Background      = $bCardBg
+            $card.BorderBrush     = $bCardBd
+            $card.BorderThickness = New-Object System.Windows.Thickness(1)
+            $card.CornerRadius    = New-Object System.Windows.CornerRadius(6)
+            $card.Padding         = New-Object System.Windows.Thickness(12, 8, 12, 8)
+            $card.Margin          = New-Object System.Windows.Thickness(2, 3, 2, 3)
+
+            $sp = New-Object System.Windows.Controls.StackPanel
+
+            # Top Row: Rank + App Name + Exe on left; Total + Share % on right
+            $topGrid = New-Object System.Windows.Controls.Grid
+            $topGrid.ColumnDefinitions.Add((New-Object System.Windows.Controls.ColumnDefinition))
+            $cR = New-Object System.Windows.Controls.ColumnDefinition; $cR.Width = [System.Windows.GridLength]::Auto
+            $topGrid.ColumnDefinitions.Add($cR)
+
+            $leftSp = New-Object System.Windows.Controls.StackPanel
+            $leftSp.Orientation = [System.Windows.Controls.Orientation]::Horizontal
+            $tbRank = New-Object System.Windows.Controls.TextBlock
+            $tbRank.Text = "#$rank"
+            $tbRank.FontSize = 11
+            $tbRank.Foreground = $bSubtle
+            $tbRank.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+            $tbRank.Margin = New-Object System.Windows.Thickness(0, 0, 8, 0)
+            $leftSp.Children.Add($tbRank) | Out-Null
+
+            $tbName = New-Object System.Windows.Controls.TextBlock
+            $tbName.Text = $r.Name
+            $tbName.FontSize = 12.5
+            $tbName.FontWeight = [System.Windows.FontWeights]::SemiBold
+            $tbName.Foreground = $bWhite
+            $tbName.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+            $leftSp.Children.Add($tbName) | Out-Null
+
+            if ($r.Exe -and $r.Exe.ToLower() -ne $r.Name.ToLower()) {
+                $tbExe = New-Object System.Windows.Controls.TextBlock
+                $tbExe.Text = "  ($($r.Exe))"
+                $tbExe.FontSize = 10.5
+                $tbExe.Foreground = $bSubtle
+                $tbExe.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+                $leftSp.Children.Add($tbExe) | Out-Null
+            }
+            [System.Windows.Controls.Grid]::SetColumn($leftSp, 0)
+            $topGrid.Children.Add($leftSp) | Out-Null
+
+            $rightSp = New-Object System.Windows.Controls.StackPanel
+            $rightSp.Orientation = [System.Windows.Controls.Orientation]::Horizontal
+            $tbTot = New-Object System.Windows.Controls.TextBlock
+            $tbTot.Text = Format-DataSize $r.Total
+            $tbTot.FontSize = 12.5
+            $tbTot.FontWeight = [System.Windows.FontWeights]::SemiBold
+            $tbTot.Foreground = $bWhite
+            $rightSp.Children.Add($tbTot) | Out-Null
+
+            $tbPct = New-Object System.Windows.Controls.TextBlock
+            $tbPct.Text = ('  ({0:0.1}%)' -f $r.Pct)
+            $tbPct.FontSize = 11
+            $tbPct.Foreground = $bMuted
+            $tbPct.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+            $rightSp.Children.Add($tbPct) | Out-Null
+            [System.Windows.Controls.Grid]::SetColumn($rightSp, 1)
+            $topGrid.Children.Add($rightSp) | Out-Null
+            $sp.Children.Add($topGrid) | Out-Null
+
+            # Middle Row: Proportional Dual-Color Bar (Download Mint + Upload Amber)
+            $barTrack = New-Object System.Windows.Controls.Border
+            $barTrack.Height = 5
+            $barTrack.Background = $bTrackBg
+            $barTrack.CornerRadius = New-Object System.Windows.CornerRadius(2.5)
+            $barTrack.Margin = New-Object System.Windows.Thickness(0, 5, 0, 5)
+            $barHost = New-Object System.Windows.Controls.StackPanel
+            $barHost.Orientation = [System.Windows.Controls.Orientation]::Horizontal
+            $maxBarW = 560.0
+            $rxW = if ($r.Rx -gt 0) { [Math]::Max(2.0, ($r.Rx / [double]$maxTotal) * $maxBarW) } else { 0.0 }
+            $txW = if ($r.Tx -gt 0) { [Math]::Max(2.0, ($r.Tx / [double]$maxTotal) * $maxBarW) } else { 0.0 }
+            if ($rxW -gt 0) {
+                $bRx = New-Object System.Windows.Controls.Border; $bRx.Width = $rxW; $bRx.Height = 5; $bRx.Background = $bDownBrush
+                $bRx.CornerRadius = if ($txW -gt 0) { New-Object System.Windows.CornerRadius(2.5,0,0,2.5) } else { New-Object System.Windows.CornerRadius(2.5) }
+                $barHost.Children.Add($bRx) | Out-Null
+            }
+            if ($txW -gt 0) {
+                $bTx = New-Object System.Windows.Controls.Border; $bTx.Width = $txW; $bTx.Height = 5; $bTx.Background = $bUpBrush
+                $bTx.CornerRadius = if ($rxW -gt 0) { New-Object System.Windows.CornerRadius(0,2.5,2.5,0) } else { New-Object System.Windows.CornerRadius(2.5) }
+                $barHost.Children.Add($bTx) | Out-Null
+            }
+            $barTrack.Child = $barHost
+            $sp.Children.Add($barTrack) | Out-Null
+
+            # Bottom Row: Download & Upload exact values
+            $botSp = New-Object System.Windows.Controls.StackPanel
+            $botSp.Orientation = [System.Windows.Controls.Orientation]::Horizontal
+            $tbDown = New-Object System.Windows.Controls.TextBlock
+            $tbDown.Text = "$arrowDown $(Format-DataSize $r.Rx)"
+            $tbDown.FontSize = 10.5
+            $tbDown.Foreground = $bDownBrush
+            $tbDown.Margin = New-Object System.Windows.Thickness(0, 0, 16, 0)
+            $botSp.Children.Add($tbDown) | Out-Null
+
+            $tbUp = New-Object System.Windows.Controls.TextBlock
+            $tbUp.Text = "$arrowUp $(Format-DataSize $r.Tx)"
+            $tbUp.FontSize = 10.5
+            $tbUp.Foreground = $bUpBrush
+            $botSp.Children.Add($tbUp) | Out-Null
+            $sp.Children.Add($botSp) | Out-Null
+
+            $card.Child = $sp
+            $usageListPanel.Children.Add($card) | Out-Null
+        }
+    }
+
+    $script:appHistoryRefreshAction = $renderView
+
+    $btnTabToday.Add_Click({ $state.Tab = 'Daily';   $state.SelectedDay = $null; & $renderView })
+    $btnTabMonth.Add_Click({ $state.Tab = 'Monthly'; $state.SelectedDay = $null; & $renderView })
+    $btnTabDays.Add_Click({  $state.Tab = 'Days';    $state.SelectedDay = $null; & $renderView })
+    $btnBackToDays.Add_Click({ $state.SelectedDay = $null; & $renderView })
+
+    $btnSortTotal.Add_Click({ $state.SortBy = 'Total';    & $renderView })
+    $btnSortDown.Add_Click({  $state.SortBy = 'Download'; & $renderView })
+    $btnSortUp.Add_Click({    $state.SortBy = 'Upload';   & $renderView })
+
+    $txtSearch.Add_TextChanged({ & $renderView })
+    $btnRefreshHist.Add_Click({ & $renderView })
+    $btnExportCsv.Add_Click({
+        $expPeriod = if ($state.Tab -eq 'Daily') { 'Daily' } else { 'Monthly' }
+        Export-AppUsageCsv $expPeriod
+    })
+    $btnResetPeriod.Add_Click({
+        $label = if ($state.Tab -eq 'Daily') { "today's" } else { "this month's" }
+        $ans = [System.Windows.MessageBox]::Show("Reset $label per-app usage history?", "NetSpeedTaskbar", [System.Windows.MessageBoxButton]::YesNo, [System.Windows.MessageBoxImage]::Question)
+        if ($ans -eq [System.Windows.MessageBoxResult]::Yes) {
+            if ($state.Tab -eq 'Daily') { $script:AppUsage.Daily = @{} } else { $script:AppUsage.Monthly = @{} }
+            Save-AppUsage
+            & $renderView
+        }
+    })
+    $btnCloseHist.Add_Click({ $hWin.Close() })
+    $hWin.Add_Closed({
+        $script:appHistoryWindow = $null
+        $script:appHistoryRefreshAction = $null
+    })
+
+    & $renderView
+    $hWin.Show()
+}
+
+# Per-App Usage History Right-Click Submenu
+$menuAppHistory = New-Object System.Windows.Controls.MenuItem
+$menuAppHistory.Header = 'Per-App Usage History'
+
+$itemOpenAppHist = New-Object System.Windows.Controls.MenuItem
+$itemOpenAppHist.Header = 'Open Usage History Viewer...'
+$itemOpenAppHist.Add_Click({ Show-AppUsageHistoryWindow 'Monthly' })
+
+$menuAppMonthTop = New-Object System.Windows.Controls.MenuItem
+$menuAppMonthTop.Header = 'Top Apps This Month'
+
+$menuAppTodayTop = New-Object System.Windows.Controls.MenuItem
+$menuAppTodayTop.Header = 'Top Apps Today'
+
+$itemExportAppMonth = New-Object System.Windows.Controls.MenuItem
+$itemExportAppMonth.Header = 'Export Monthly Usage (CSV)...'
+$itemExportAppMonth.Add_Click({ Export-AppUsageCsv 'Monthly' })
+
+$itemExportAppToday = New-Object System.Windows.Controls.MenuItem
+$itemExportAppToday.Header = 'Export Today''s Usage (CSV)...'
+$itemExportAppToday.Add_Click({ Export-AppUsageCsv 'Daily' })
+
+$itemResetAppToday = New-Object System.Windows.Controls.MenuItem
+$itemResetAppToday.Header = 'Reset Today''s App Usage'
+$itemResetAppToday.Add_Click({
+    $script:AppUsage.Daily = @{}
+    Save-AppUsage
+    if ($script:appHistoryRefreshAction) { & $script:appHistoryRefreshAction }
+})
+
+$itemResetAppMonth = New-Object System.Windows.Controls.MenuItem
+$itemResetAppMonth.Header = 'Reset This Month''s App Usage'
+$itemResetAppMonth.Add_Click({
+    $script:AppUsage.Monthly = @{}
+    Save-AppUsage
+    if ($script:appHistoryRefreshAction) { & $script:appHistoryRefreshAction }
+})
+
+function Populate-AppTopSubmenu([System.Windows.Controls.MenuItem]$parentItem, [hashtable]$map, [string]$periodTab) {
+    $parentItem.Items.Clear()
+    $arrowDown = [char]0x2193
+    $arrowUp   = [char]0x2191
+    $top5 = @(Get-AppUsageSortedList $map 'Total' | Select-Object -First 5)
+    if ($top5.Count -eq 0) {
+        $empty = New-Object System.Windows.Controls.MenuItem
+        $empty.Header = '(No usage recorded yet)'
+        $empty.IsEnabled = $false
+        $parentItem.Items.Add($empty) | Out-Null
+        return
+    }
+    $idx = 0
+    foreach ($r in $top5) {
+        $idx++
+        $mi = New-Object System.Windows.Controls.MenuItem
+        $mi.Header = ('{0}. {1} - {2} ({3}{4} / {5}{6})' -f $idx, $r.Name, (Format-DataSize $r.Total), $arrowDown, (Format-DataSize $r.Rx), $arrowUp, (Format-DataSize $r.Tx))
+        $mi.Tag    = $periodTab
+        $mi.Add_Click({
+            param($s, $e)
+            Show-AppUsageHistoryWindow ([string]$s.Tag)
+        })
+        $parentItem.Items.Add($mi) | Out-Null
+    }
+}
+
+$menuAppHistory.Add_SubmenuOpened({
+    Ensure-AppUsageRollover
+    Populate-AppTopSubmenu $menuAppMonthTop $script:AppUsage.Monthly 'Monthly'
+    Populate-AppTopSubmenu $menuAppTodayTop $script:AppUsage.Daily   'Daily'
+})
+
+$menuAppHistory.Items.Add($itemOpenAppHist) | Out-Null
+$menuAppHistory.Items.Add((New-Object System.Windows.Controls.Separator)) | Out-Null
+$menuAppHistory.Items.Add($menuAppMonthTop) | Out-Null
+$menuAppHistory.Items.Add($menuAppTodayTop) | Out-Null
+$menuAppHistory.Items.Add((New-Object System.Windows.Controls.Separator)) | Out-Null
+$menuAppHistory.Items.Add($itemExportAppMonth) | Out-Null
+$menuAppHistory.Items.Add($itemExportAppToday) | Out-Null
+$menuAppHistory.Items.Add((New-Object System.Windows.Controls.Separator)) | Out-Null
+$menuAppHistory.Items.Add($itemResetAppToday) | Out-Null
+$menuAppHistory.Items.Add($itemResetAppMonth) | Out-Null
+
+$menu.Items.Add($menuAppHistory) | Out-Null
+
+# ------------------------------------------------------------------------------
 # Data Cap Alarm & Monthly Cap Dialog
 # ------------------------------------------------------------------------------
 function Prompt-SetDataCap {
@@ -3424,6 +4142,11 @@ $menuReset.Add_Click({
         if (Test-Path $configFile) {
             Remove-Item $configFile -Force -ErrorAction SilentlyContinue
         }
+        if (Test-Path $appUsageFile) {
+            Remove-Item $appUsageFile -Force -ErrorAction SilentlyContinue
+        }
+        $script:AppUsage               = New-EmptyAppUsageStore
+        $script:appUsageDirty          = $false
         $script:Config = $defaultConfig.Clone()
         $script:alertWarnTriggered     = $false
         $script:alertExceededTriggered = $false
@@ -3460,6 +4183,10 @@ $menu.Items.Add($menuExit) | Out-Null
 $win.Add_Closed({
     try {
         Save-Config
+        if ($script:appUsageDirty) { Save-AppUsage }
+        if ($script:appHistoryWindow -and $script:appHistoryWindow.IsLoaded) {
+            try { $script:appHistoryWindow.Close() } catch { }
+        }
         if ($script:topConsumerPs) {
             $script:topConsumerPs.Dispose()
             $script:topConsumerPs = $null
