@@ -4663,6 +4663,8 @@ $timer.Add_Tick({
     $deltaTx = [Math]::Max(0L, ($now[1] - $script:prevTotals[1]))
     $script:sessionRxBytes += $deltaRx
     $script:sessionTxBytes += $deltaTx
+    $script:appWindowRx    += $deltaRx
+    $script:appWindowTx    += $deltaTx
 
     Update-DataUsage $deltaRx $deltaTx
 
@@ -4716,9 +4718,10 @@ $timer.Add_Tick({
     # Update 30-Second Sparkline History
     Update-Sparkline $dRx $dTx
 
-    # Check Top Consumer & Internet Health async background sampler results
+    # Check Top Consumer, Internet Health & Per-App Usage async background results
     Check-TopConsumerSample
     Check-HealthMonitorSample
+    Check-AppUsageSnapshot
 
     # Asynchronous Non-Blocking Ping & Auto-Theme Taskbar Check (every ~2 seconds)
     $script:tickCounter++
@@ -4758,9 +4761,22 @@ $timer.Add_Tick({
         }
     }
 
+    # Periodic Per-App Usage Attribution Snapshot (every ~3 seconds)
+    if ($script:tickCounter % 3 -eq 0) {
+        Start-AppUsageSnapshot
+    }
+
     # Periodic Internet Health Monitor 3-Layer Sample (every ~5 seconds)
     if ($script:tickCounter % 5 -eq 0) {
         Start-HealthMonitorSample $false
+        if ($script:appHistoryWindow -and $script:appHistoryWindow.IsLoaded -and $script:appHistoryRefreshAction) {
+            try { & $script:appHistoryRefreshAction } catch { }
+        }
+    }
+
+    # Periodic Per-App Usage Auto-Save (every ~30 seconds when dirty)
+    if ($script:tickCounter % 30 -eq 0 -and $script:appUsageDirty) {
+        Save-AppUsage
     }
 
     # Periodic Top Consumer Background Sample (every ~10 seconds)
@@ -4782,6 +4798,26 @@ $timer.Add_Tick({
                 $tipTopConsumer.Text = "Scanning..."
             } else {
                 $tipTopConsumer.Text = "Idle"
+            }
+        }
+
+        # Update Top App This Month in ToolTip
+        if ($tipTopMonthApp) {
+            $topMonthRow = $null
+            if ($script:AppUsage -and $script:AppUsage.Monthly.Count -gt 0) {
+                $maxM = 0L
+                foreach ($kv in $script:AppUsage.Monthly.GetEnumerator()) {
+                    $t = [long]$kv.Value.Rx + [long]$kv.Value.Tx
+                    if ($t -gt $maxM) {
+                        $maxM = $t
+                        $topMonthRow = @{ Name = $kv.Value.Name; Total = $t }
+                    }
+                }
+            }
+            if ($topMonthRow) {
+                $tipTopMonthApp.Text = "$($topMonthRow.Name) ($(Format-DataSize $topMonthRow.Total))"
+            } else {
+                $tipTopMonthApp.Text = "Collecting..."
             }
         }
 
@@ -5098,9 +5134,10 @@ $timer.Add_Tick({
     }
 })
 
-# Kick off initial background top consumers & 3-layer internet health probes
+# Kick off initial background top consumers, per-app baseline & 3-layer internet health probes
 Start-TopConsumerSample $true
 Start-HealthMonitorSample $true
+Start-AppUsageSnapshot
 
 $timer.Start()
 

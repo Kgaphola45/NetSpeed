@@ -68,6 +68,11 @@ if ($PositionOnly) {
     } else {
         Write-Host "      Config was already empty." -ForegroundColor DarkGray
     }
+    $appUsageFile = Join-Path $configDir 'app_usage.json'
+    if (Test-Path $appUsageFile) {
+        Remove-Item $appUsageFile -Force -ErrorAction SilentlyContinue
+        Write-Host "      Deleted: $appUsageFile" -ForegroundColor Green
+    }
 }
 
 # 3. Restart Widget

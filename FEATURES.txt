@@ -138,7 +138,12 @@ Hovering over the widget opens a Windows 11 dark-themed diagnostic card showing:
 - Live Combined Speed:
   Displays current download and upload rates side by side.
 - Top Bandwidth Consumer:
-  Shows the #1 active application consuming bandwidth (e.g., Chrome.exe - 4.2 MB/s).
+  Shows the #1 active application consuming bandwidth right now (e.g.,
+  Chrome.exe - 4.2 MB/s).
+- Top App This Month:
+  Shows the #1 cumulative data-consuming application for the current month
+  (e.g., Microsoft Edge (14.2 GB)), making it effortless to see what is burning
+  through a monthly cap.
 - Session, Daily & Monthly Traffic Totals:
   Displays Session Download/Upload, Today's total (with down/up breakdown), and
   This Month's total (with down/up breakdown).
@@ -182,7 +187,40 @@ Latency checks run asynchronously in the background without blocking the UI:
 
 
 --------------------------------------------------------------------------------
-8. DATA USAGE TRACKING & DATA CAP ALARM
+8. PER-APP USAGE HISTORY (DAILY & MONTHLY BREAKDOWNS)
+--------------------------------------------------------------------------------
+Tracks cumulative Download and Upload consumption per application over time
+so you can see exactly which apps are burning through your daily or monthly
+data cap:
+- Zero-Admin Native Attribution Engine:
+  Uses native Windows IP Helper TCP/UDP v4 & v6 socket tables (capturing HTTP,
+  HTTPS, QUIC/HTTP3, WebRTC, and gaming traffic) combined with kernel process
+  I/O counters on a non-blocking background thread every ~3 seconds, normalized
+  against exact interface download/upload deltas so totals reconcile accurately
+  and local disk I/O is never miscounted as network usage.
+- Persistent Daily & Monthly Tracking:
+  Saves per-app download/upload breakdowns to %APPDATA%\NetSpeedTaskbar\app_usage.json
+  with automatic daily and monthly rollovers and a 31-day daily archive.
+- Windows 11 Dark "Per-App Data Usage History" Viewer:
+  Accessible via Right-Click -> Per-App Usage History -> Open Usage History
+  Viewer... (or assignable to Double-Click / Middle-Click):
+  * Switch between Today, This Month, and Daily Breakdown (last 31 days; click
+    any past day to inspect its per-app usage).
+  * Summary KPI strip showing Total Usage (plus % of active Data Cap), Download,
+    Upload, and Top Consumer.
+  * Ranked app list with friendly app names, dual-color proportional Download
+    (Mint) and Upload (Amber) bars, exact down/up/total sizes, and share %.
+  * Instant search/filter, sorting by Total / Download / Upload, live refresh,
+    CSV export, and independent period resets.
+- Quick Right-Click Submenu & Hover Card Integration:
+  * Hover Card displays "Top This Month" directly below live Top Consumer.
+  * Right-Click -> Per-App Usage History lists the Top 5 apps This Month and
+    Top 5 apps Today with download/upload breakdowns, plus CSV export and reset
+    options.
+
+
+--------------------------------------------------------------------------------
+9. DATA USAGE TRACKING & DATA CAP ALARM
 --------------------------------------------------------------------------------
 - Persistent Usage Counters:
   Tracks Session, Today, and This Month download and upload totals, with
@@ -210,7 +248,7 @@ Latency checks run asynchronously in the background without blocking the UI:
 
 
 --------------------------------------------------------------------------------
-9. APPEARANCE & LAYOUT CUSTOMIZATION
+10. APPEARANCE & LAYOUT CUSTOMIZATION
 --------------------------------------------------------------------------------
 - Color Schemes:
   * Auto (Matches Windows Taskbar) [Default] - dynamically adapts when Windows
@@ -235,7 +273,7 @@ Latency checks run asynchronously in the background without blocking the UI:
 
 
 --------------------------------------------------------------------------------
-10. MOUSE INTERACTIONS & SHORTCUTS
+11. MOUSE INTERACTIONS & SHORTCUTS
 --------------------------------------------------------------------------------
 - Drag & Drop Positioning:
   Left-click and drag to place the widget anywhere on any monitor. Its position
@@ -246,6 +284,7 @@ Latency checks run asynchronously in the background without blocking the UI:
   Assign Double-Click (default: Task Manager) and Middle-Click (default: Windows
   Network Settings) to any of the following actions:
   * Task Manager (Performance)
+  * Per-App Data Usage History
   * Windows Network Settings
   * Network Connections (ncpa.cpl)
   * Snap to Taskbar
@@ -255,7 +294,7 @@ Latency checks run asynchronously in the background without blocking the UI:
 
 
 --------------------------------------------------------------------------------
-11. INSTALLATION, STARTUP, PERSISTENCE & RESET UTILITIES
+12. INSTALLATION, STARTUP, PERSISTENCE & RESET UTILITIES
 --------------------------------------------------------------------------------
 - Single-Instance Protection:
   Uses a per-user session mutex to ensure only one instance runs at a time.
