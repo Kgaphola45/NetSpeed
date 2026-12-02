@@ -6988,10 +6988,457 @@ $menuExit.Add_Click({
 })
 $menu.Items.Add($menuExit) | Out-Null
 
+# ------------------------------------------------------------------------------
+# 9f. Professional Structured Context Menu Assembly (Preserves All Existing Features)
+# ------------------------------------------------------------------------------
+# Detach all previously added items so every submenu can be cleanly re-parented
+$menu.Items.Clear()
+$menuDataUsage.Items.Clear()
+
+# --- 1. NETSPEEDTASKBAR LIVE STATUS HEADER ---
+$hdrStatus = New-Object System.Windows.Controls.MenuItem
+$hdrStatus.Header    = 'NetSpeedTaskbar  ·  Checking...'
+$hdrStatus.FontWeight = [System.Windows.FontWeights]::SemiBold
+$hdrStatus.IsEnabled = $false
+
+$hdrSpeed = New-Object System.Windows.Controls.MenuItem
+$hdrSpeed.Header    = 'Live:  -- / --'
+$hdrSpeed.IsEnabled = $false
+
+$menu.Add_Opened({
+    try {
+        $arrowD = [char]0x2193
+        $arrowU = [char]0x2191
+        $dot    = [char]0x25CF
+        $statusTxt = if ($script:Config.HealthMonitorEnabled -and $script:healthData) {
+            $script:healthData.ShortStatus
+        } elseif ($script:currentQuality -and $script:currentQuality.Score -gt 0) {
+            'Connected'
+        } else {
+            'Checking...'
+        }
+        $qBadge = if ($script:currentQuality) { " ($($script:currentQuality.Score)/100)" } else { '' }
+        $hdrStatus.Header = "NetSpeedTaskbar  $dot  $statusTxt$qBadge"
+        $hdrSpeed.Header  = "Down: $($valDownStacked.Text)$($unitDownStacked.Text)  $arrowD   Up: $($valUpStacked.Text)$($unitUpStacked.Text)  $arrowU"
+    } catch { }
+})
+
+$menu.Items.Add($hdrStatus) | Out-Null
+$menu.Items.Add($hdrSpeed)  | Out-Null
+$menu.Items.Add((New-Object System.Windows.Controls.Separator)) | Out-Null
+
+# --- 2. NETWORK DIAGNOSTICS ---
+$catDiag = New-Object System.Windows.Controls.MenuItem
+$catDiag.Header = 'Network Diagnostics'
+
+$diagTests = @(
+    @{ Header = 'Internet Connection Test'; Type = 'Internet' },
+    @{ Header = 'Gateway Ping Test';        Type = 'Gateway' },
+    @{ Header = 'Internet Latency Test';    Type = 'Latency' },
+    @{ Header = 'Packet Loss Test';         Type = 'PacketLoss' },
+    @{ Header = 'DNS Resolution Test';      Type = 'Dns' },
+    @{ Header = 'Traceroute...';            Type = 'Traceroute' }
+)
+foreach ($dt in $diagTests) {
+    $mi = New-Object System.Windows.Controls.MenuItem
+    $mi.Header = $dt.Header
+    $mi.Tag    = $dt.Type
+    $mi.Add_Click({
+        param($s, $e)
+        Show-NetworkDiagnosticsWindow -TestType ([string]$s.Tag)
+    })
+    $catDiag.Items.Add($mi) | Out-Null
+}
+$catDiag.Items.Add((New-Object System.Windows.Controls.Separator)) | Out-Null
+
+$itemFullDiag = New-Object System.Windows.Controls.MenuItem
+$itemFullDiag.Header     = 'Run Full Network Diagnostics'
+$itemFullDiag.FontWeight = [System.Windows.FontWeights]::SemiBold
+$itemFullDiag.Add_Click({ Show-NetworkDiagnosticsWindow -TestType 'Full' })
+$catDiag.Items.Add($itemFullDiag) | Out-Null
+
+$catDiag.Items.Add((New-Object System.Windows.Controls.Separator)) | Out-Null
+$catDiag.Items.Add($menuHealth) | Out-Null
+$menu.Items.Add($catDiag) | Out-Null
+
+# --- 3. TRAFFIC & BANDWIDTH ---
+$catTraffic = New-Object System.Windows.Controls.MenuItem
+$catTraffic.Header = 'Traffic & Bandwidth'
+
+$menuTopConsumers.Header = 'Top Bandwidth Consumers (last 10s)'
+$menuAppHistory.Header   = 'Application Network Usage'
+
+$trafSessItem  = New-Object System.Windows.Controls.MenuItem; $trafSessItem.IsEnabled  = $false
+$trafTodayItem = New-Object System.Windows.Controls.MenuItem; $trafTodayItem.IsEnabled = $false
+$trafMonthItem = New-Object System.Windows.Controls.MenuItem; $trafMonthItem.IsEnabled = $false
+
+$catTraffic.Add_SubmenuOpened({
+    $aD = [char]0x2193; $aU = [char]0x2191
+    $tSess  = $script:sessionRxBytes + $script:sessionTxBytes
+    $tToday = $script:Config.DailyRxBytes + $script:Config.DailyTxBytes
+    $tMonth = $script:Config.MonthlyRxBytes + $script:Config.MonthlyTxBytes
+    $trafSessItem.Header  = ("Session:    {0}  ({1}{2} / {3}{4})" -f (Format-DataSize $tSess),  $aD, (Format-DataSize $script:sessionRxBytes),      $aU, (Format-DataSize $script:sessionTxBytes))
+    $trafTodayItem.Header = ("Today:      {0}  ({1}{2} / {3}{4})" -f (Format-DataSize $tToday), $aD, (Format-DataSize $script:Config.DailyRxBytes),   $aU, (Format-DataSize $script:Config.DailyTxBytes))
+    $trafMonthItem.Header = ("This Month: {0}  ({1}{2} / {3}{4})" -f (Format-DataSize $tMonth), $aD, (Format-DataSize $script:Config.MonthlyRxBytes), $aU, (Format-DataSize $script:Config.MonthlyTxBytes))
+})
+
+$catTraffic.Items.Add($menuTopConsumers) | Out-Null
+$catTraffic.Items.Add($menuAppHistory)   | Out-Null
+$catTraffic.Items.Add((New-Object System.Windows.Controls.Separator)) | Out-Null
+$catTraffic.Items.Add($trafSessItem)  | Out-Null
+$catTraffic.Items.Add($trafTodayItem) | Out-Null
+$catTraffic.Items.Add($trafMonthItem) | Out-Null
+$catTraffic.Items.Add((New-Object System.Windows.Controls.Separator)) | Out-Null
+$menuAnalytics.Header = 'Traffic History (Advanced Analytics)...'
+$catTraffic.Items.Add($menuAnalytics) | Out-Null
+$catTraffic.Items.Add($menuMiniDash)  | Out-Null
+$catTraffic.Items.Add($menuUnit)      | Out-Null
+$menu.Items.Add($catTraffic) | Out-Null
+
+# --- 4. CONNECTION INFORMATION ---
+$catConnInfo = New-Object System.Windows.Controls.MenuItem
+$catConnInfo.Header = 'Connection Information'
+
+$menuAdapter.Header = 'Active Network Adapter'
+$ciType    = New-Object System.Windows.Controls.MenuItem; $ciType.IsEnabled    = $false
+$ciSsid    = New-Object System.Windows.Controls.MenuItem; $ciSsid.IsEnabled    = $false
+$ciLocalIp = New-Object System.Windows.Controls.MenuItem; $ciLocalIp.Tag       = ''
+$ciPublic  = New-Object System.Windows.Controls.MenuItem; $ciPublic.Header     = 'Public IP: Click to Fetch...' ; $ciPublic.Tag = 'NoDismiss'
+$ciGateway = New-Object System.Windows.Controls.MenuItem; $ciGateway.Tag       = ''
+$ciDns     = New-Object System.Windows.Controls.MenuItem; $ciDns.Tag           = ''
+$ciLink    = New-Object System.Windows.Controls.MenuItem; $ciLink.IsEnabled    = $false
+
+$copyTagHandler = [System.Windows.RoutedEventHandler]{
+    param($s, $e)
+    if ($s.Tag -and $s.Tag -ne '--') {
+        try { [System.Windows.Clipboard]::SetText([string]$s.Tag) } catch { }
+    }
+}
+$ciLocalIp.Add_Click($copyTagHandler)
+$ciGateway.Add_Click($copyTagHandler)
+$ciDns.Add_Click($copyTagHandler)
+
+$ciPublic.Add_Click({
+    if ($script:cachedPublicIp) {
+        try { [System.Windows.Clipboard]::SetText($script:cachedPublicIp) } catch { }
+        $ciPublic.Header = "Public IP: $($script:cachedPublicIp) (Copied!)"
+    } else {
+        Start-PublicIpLookup $ciPublic
+    }
+})
+
+$catConnInfo.Add_SubmenuOpened({
+    try {
+        $ifaces = Get-TargetInterfaces
+        if ($ifaces -and $ifaces.Count -gt 0) {
+            $ifc = $ifaces[0]
+            $ipProps = $ifc.GetIPProperties()
+            if ($ifc.NetworkInterfaceType -eq 'Wireless80211') {
+                $w = Get-CachedWifiDetails $ifc.Id
+                $bInfo = if ($w -and $w.Band -and $w.Band -ne '--') { " ($($w.Band), Ch $($w.Channel))" } else { '' }
+                $ciType.Header = "Connection Type: Wi-Fi$bInfo"
+                $ssidName = if ($w -and $w.Ssid) { $w.Ssid } else { Get-WifiSsid }
+                $ciSsid.Header = "Wi-Fi SSID: $(if ($ssidName) { $ssidName } else { '--' })"
+                $ciSsid.Visibility = [System.Windows.Visibility]::Visible
+                $linkTxt = if ($w -and $w.RxMbps -gt 0) { "$([int]$w.RxMbps) / $([int]$w.TxMbps) Mbps (Signal $($w.SignalQuality)%)" } elseif ($ifc.Speed -gt 0) { "$([int]($ifc.Speed / 1000000)) Mbps" } else { '--' }
+                $ciLink.Header = "Adapter Link Speed: $linkTxt"
+            } else {
+                $ciType.Header = "Connection Type: Ethernet ($($ifc.Name))"
+                $ciSsid.Header = 'Wi-Fi SSID: N/A (Wired)'
+                $ciSsid.Visibility = [System.Windows.Visibility]::Collapsed
+                $linkTxt = if ($ifc.Speed -gt 0) { "$([int]($ifc.Speed / 1000000)) Mbps" } else { '--' }
+                $ciLink.Header = "Adapter Link Speed: $linkTxt"
+            }
+
+            $u4 = $ipProps.UnicastAddresses | Where-Object { $_.Address.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork }
+            $locIp = if ($u4) { $u4[0].Address.ToString() } else { '--' }
+            $ciLocalIp.Header = "Local IPv4: $locIp  (Click to Copy)"
+            $ciLocalIp.Tag    = $locIp
+
+            $gw = $ipProps.GatewayAddresses | Where-Object { $_.Address.ToString() -ne '0.0.0.0' -and $_.Address.ToString() -ne '::' }
+            $gwStr = if ($gw) { $gw[0].Address.ToString() } else { '--' }
+            $ciGateway.Header = "Default Gateway: $gwStr  (Click to Copy)"
+            $ciGateway.Tag    = $gwStr
+
+            $dnsList = @($ipProps.DnsAddresses | Where-Object { $_.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork } | Select-Object -First 2 | ForEach-Object { $_.ToString() })
+            $dnsStr  = if ($dnsList.Count -gt 0) { $dnsList -join ', ' } else { '--' }
+            $ciDns.Header = "DNS Servers: $dnsStr  (Click to Copy)"
+            $ciDns.Tag    = $dnsStr
+        } else {
+            $ciType.Header    = 'Connection Type: Disconnected'
+            $ciSsid.Visibility = [System.Windows.Visibility]::Collapsed
+            $ciLocalIp.Header = 'Local IPv4: --';      $ciLocalIp.Tag = ''
+            $ciGateway.Header = 'Default Gateway: --'; $ciGateway.Tag = ''
+            $ciDns.Header     = 'DNS Servers: --';     $ciDns.Tag     = ''
+            $ciLink.Header    = 'Adapter Link Speed: --'
+        }
+        if ($script:cachedPublicIp) {
+            $ciPublic.Header = "Public IP: $($script:cachedPublicIp) (Click to Copy)"
+        } else {
+            $ciPublic.Header = 'Public IP: Click to Fetch...'
+        }
+    } catch { }
+})
+
+$catConnInfo.Items.Add($menuAdapter) | Out-Null
+$catConnInfo.Items.Add((New-Object System.Windows.Controls.Separator)) | Out-Null
+$catConnInfo.Items.Add($ciType)    | Out-Null
+$catConnInfo.Items.Add($ciSsid)    | Out-Null
+$catConnInfo.Items.Add($ciLocalIp) | Out-Null
+$catConnInfo.Items.Add($ciPublic)  | Out-Null
+$catConnInfo.Items.Add($ciGateway) | Out-Null
+$catConnInfo.Items.Add($ciDns)     | Out-Null
+$catConnInfo.Items.Add($ciLink)    | Out-Null
+$menu.Items.Add($catConnInfo) | Out-Null
+
+# --- 5. NETWORK TOOLS ---
+$catTools = New-Object System.Windows.Controls.MenuItem
+$catTools.Header = 'Network Tools'
+
+$toolFlushDns = New-Object System.Windows.Controls.MenuItem
+$toolFlushDns.Header = 'Flush DNS Cache'
+$toolFlushDns.Add_Click({ Invoke-FlushDnsCache })
+
+$toolNcpa = New-Object System.Windows.Controls.MenuItem
+$toolNcpa.Header = 'Open Network Connections'
+$toolNcpa.Add_Click({ try { Start-Process ncpa.cpl } catch { } })
+
+$toolNetSet = New-Object System.Windows.Controls.MenuItem
+$toolNetSet.Header = 'Open Windows Network Settings'
+$toolNetSet.Add_Click({ try { Start-Process 'ms-settings:network' } catch { } })
+
+$toolResmon = New-Object System.Windows.Controls.MenuItem
+$toolResmon.Header = 'Open Resource Monitor (Network)'
+$toolResmon.Add_Click({ try { Start-Process resmon.exe } catch { } })
+
+$toolTaskMgr = New-Object System.Windows.Controls.MenuItem
+$toolTaskMgr.Header = 'Open Windows Task Manager'
+$toolTaskMgr.Add_Click({ try { Start-Process taskmgr.exe } catch { } })
+
+$toolCmd = New-Object System.Windows.Controls.MenuItem
+$toolCmd.Header = 'Open Command Prompt'
+$toolCmd.Add_Click({ try { Start-Process cmd.exe } catch { } })
+
+$toolPs = New-Object System.Windows.Controls.MenuItem
+$toolPs.Header = 'Open PowerShell'
+$toolPs.Add_Click({ try { Start-Process powershell.exe } catch { } })
+
+$catTools.Items.Add($toolFlushDns) | Out-Null
+$catTools.Items.Add((New-Object System.Windows.Controls.Separator)) | Out-Null
+$catTools.Items.Add($toolNcpa)     | Out-Null
+$catTools.Items.Add($toolNetSet)   | Out-Null
+$catTools.Items.Add($toolResmon)   | Out-Null
+$catTools.Items.Add($toolTaskMgr)  | Out-Null
+$catTools.Items.Add((New-Object System.Windows.Controls.Separator)) | Out-Null
+$catTools.Items.Add($toolCmd)      | Out-Null
+$catTools.Items.Add($toolPs)       | Out-Null
+$menu.Items.Add($catTools) | Out-Null
+
+$menu.Items.Add((New-Object System.Windows.Controls.Separator)) | Out-Null
+
+# --- 6. MONITORING & ALERTS ---
+$catMon = New-Object System.Windows.Controls.MenuItem
+$catMon.Header = 'Monitoring & Alerts'
+
+$monToggleLat = New-Object System.Windows.Controls.MenuItem
+$monToggleLat.Header      = 'Enable Latency Monitoring'
+$monToggleLat.IsCheckable = $true
+$monToggleLat.Add_Click({
+    if ($monToggleLat.IsChecked) {
+        $restore = if ($script:Config.LastPingTarget -and $script:Config.LastPingTarget -notin 'Off','Disabled') { $script:Config.LastPingTarget } else { 'Gateway' }
+        $script:Config.PingTarget = $restore
+        $script:currentPing = $null
+    } else {
+        if ($script:Config.PingTarget -and $script:Config.PingTarget -notin 'Off','Disabled') {
+            $script:Config.LastPingTarget = $script:Config.PingTarget
+        }
+        $script:Config.PingTarget = 'Off'
+        $script:currentPing = -2
+    }
+    Save-Config
+    Update-PingMenuChecks
+})
+
+$monToggleLoss = New-Object System.Windows.Controls.MenuItem
+$monToggleLoss.Header      = 'Enable Packet Loss Monitoring'
+$monToggleLoss.IsCheckable = $true
+$monToggleLoss.Add_Click({
+    $script:Config.PacketLossMonitoringEnabled = $monToggleLoss.IsChecked
+    if (-not $script:Config.PacketLossMonitoringEnabled) {
+        $script:qualityPingHistory.Clear()
+    }
+    Save-Config
+})
+
+$monLatThresh = New-Object System.Windows.Controls.MenuItem
+$monLatThresh.Add_Click({
+    try {
+        $in = [Microsoft.VisualBasic.Interaction]::InputBox("Alert when latency exceeds (ms):", "NetSpeedTaskbar - Latency Threshold", [string]$script:Config.AlertPingThresholdMs)
+        $v = 0
+        if ([int]::TryParse($in.Trim(), [ref]$v) -and $v -ge 10) {
+            $script:Config.AlertPingThresholdMs = $v
+            $script:Config.AlertPingEnabled     = $true
+            Save-Config
+            if ($script:updateSmartAlertsMenuAction) { & $script:updateSmartAlertsMenuAction }
+        }
+    } catch { }
+})
+
+$monLossThresh = New-Object System.Windows.Controls.MenuItem
+$monLossThresh.Add_Click({
+    try {
+        $in = [Microsoft.VisualBasic.Interaction]::InputBox("Alert when packet loss exceeds (%):", "NetSpeedTaskbar - Packet Loss Threshold", [string]$script:Config.AlertLossThresholdPct)
+        $v = 0.0
+        if ([double]::TryParse($in.Trim(), [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$v) -and $v -gt 0 -and $v -le 100) {
+            $script:Config.AlertLossThresholdPct = $v
+            $script:Config.AlertLossEnabled      = $true
+            Save-Config
+            if ($script:updateSmartAlertsMenuAction) { & $script:updateSmartAlertsMenuAction }
+        }
+    } catch { }
+})
+
+$monConfigAlerts = New-Object System.Windows.Controls.MenuItem
+$monConfigAlerts.Header = 'Configure Connection Alerts...'
+$monConfigAlerts.Add_Click({ Show-SmartAlertsWindow })
+
+$monEventHist = New-Object System.Windows.Controls.MenuItem
+$monEventHist.Header = 'Connection Event History...'
+$monEventHist.Add_Click({ Show-AdvancedAnalyticsWindow 'Events' })
+
+$catMon.Add_SubmenuOpened({
+    $monToggleLat.IsChecked  = ($script:Config.PingTarget -notin 'Off','Disabled')
+    $monToggleLoss.IsChecked = [bool]$script:Config.PacketLossMonitoringEnabled
+    $monLatThresh.Header     = "Configure Latency Threshold ($($script:Config.AlertPingThresholdMs) ms)..."
+    $monLossThresh.Header    = ("Configure Packet Loss Threshold ({0:0.#}%)..." -f $script:Config.AlertLossThresholdPct)
+})
+
+$catMon.Items.Add($monToggleLat)    | Out-Null
+$catMon.Items.Add($monToggleLoss)   | Out-Null
+$catMon.Items.Add((New-Object System.Windows.Controls.Separator)) | Out-Null
+$catMon.Items.Add($menuPing)        | Out-Null
+$catMon.Items.Add($monLatThresh)    | Out-Null
+$catMon.Items.Add($monLossThresh)   | Out-Null
+$catMon.Items.Add($monConfigAlerts) | Out-Null
+$catMon.Items.Add($menuSmartAlerts) | Out-Null
+$catMon.Items.Add((New-Object System.Windows.Controls.Separator)) | Out-Null
+$catMon.Items.Add($monEventHist)    | Out-Null
+$menu.Items.Add($catMon) | Out-Null
+
+# --- 7. DATA CAP MANAGEMENT ---
+$catCap = New-Object System.Windows.Controls.MenuItem
+$catCap.Header = 'Data Cap Management'
+
+$capProgressItem = New-Object System.Windows.Controls.MenuItem
+$capProgressItem.IsEnabled = $false
+
+$catCap.Add_SubmenuOpened({
+    $capBytes   = Get-DataCapBytes
+    $capDisplay = Get-DataCapDisplay
+    $usedBytes  = if ($script:Config.DataCapPeriod -eq 'Daily') {
+        $script:Config.DailyRxBytes + $script:Config.DailyTxBytes
+    } else {
+        $script:Config.MonthlyRxBytes + $script:Config.MonthlyTxBytes
+    }
+    if ($capBytes -gt 0) {
+        $pct = ($usedBytes / $capBytes) * 100.0
+        $capProgressItem.Header = ("{0} Progress: {1} / {2} ({3:0.1}%)" -f $script:Config.DataCapPeriod, (Format-DataSize $usedBytes), $capDisplay, $pct)
+    } else {
+        $capProgressItem.Header = "Usage Progress: Unlimited (Cap Disabled)"
+    }
+
+    # Keep preset & period checkmarks synchronized
+    $curVal  = if ($script:Config.DataCapValue -gt 0) { [double]$script:Config.DataCapValue } else { [double]$script:Config.DataCapGB }
+    $curUnit = if ($script:Config.DataCapUnit) { $script:Config.DataCapUnit } else { 'GB' }
+    foreach ($sub in $menuCapPresetsGB.Items) {
+        if ($sub -is [System.Windows.Controls.MenuItem] -and $sub.Tag) {
+            $tv = [double]$sub.Tag.Val
+            $sub.IsChecked = if ($tv -eq 0) { ($curVal -le 0) } else { ($curUnit -eq 'GB' -and $curVal -eq $tv) }
+        }
+    }
+    foreach ($sub in $menuCapPresetsMB.Items) {
+        if ($sub -is [System.Windows.Controls.MenuItem] -and $sub.Tag) {
+            $sub.IsChecked = ($curUnit -eq 'MB' -and $curVal -eq [double]$sub.Tag.Val)
+        }
+    }
+    foreach ($sub in $menuCapPeriod.Items) {
+        if ($sub -is [System.Windows.Controls.MenuItem] -and $sub.Tag) {
+            $sub.IsChecked = ($sub.Tag -eq $script:Config.DataCapPeriod)
+        }
+    }
+})
+
+$catCap.Items.Add($menuSetCapDirect) | Out-Null
+$catCap.Items.Add($menuCapPeriod)    | Out-Null
+$catCap.Items.Add($menuCapPresetsGB) | Out-Null
+$catCap.Items.Add($menuCapPresetsMB) | Out-Null
+$catCap.Items.Add((New-Object System.Windows.Controls.Separator)) | Out-Null
+$catCap.Items.Add($capProgressItem)  | Out-Null
+$catCap.Items.Add((New-Object System.Windows.Controls.Separator)) | Out-Null
+$catCap.Items.Add($itemResetToday)   | Out-Null
+$catCap.Items.Add($itemResetMonth)   | Out-Null
+$catCap.Items.Add($itemResetSession) | Out-Null
+$menu.Items.Add($catCap) | Out-Null
+
+# --- 8. APPEARANCE & LAYOUT ---
+$catAppear = New-Object System.Windows.Controls.MenuItem
+$catAppear.Header = 'Appearance & Layout'
+
+$menuThemes.Header = 'Colour Themes'
+$menuLayout.Header = 'Layout Mode'
+$menuSize.Header   = 'Text Size'
+
+$catAppear.Items.Add($menuThemes)       | Out-Null
+$catAppear.Items.Add($menuLayout)       | Out-Null
+$catAppear.Items.Add($menuSize)         | Out-Null
+$catAppear.Items.Add($menuOpacity)      | Out-Null
+$catAppear.Items.Add((New-Object System.Windows.Controls.Separator)) | Out-Null
+$catAppear.Items.Add($menuLock)         | Out-Null
+$catAppear.Items.Add($menuSnap)         | Out-Null
+$catAppear.Items.Add($menuPinMonitor)   | Out-Null
+$catAppear.Items.Add((New-Object System.Windows.Controls.Separator)) | Out-Null
+$catAppear.Items.Add($menuAutoHideFs)   | Out-Null
+$catAppear.Items.Add($menuClickThrough) | Out-Null
+$catAppear.Items.Add($menuTrayIcon)     | Out-Null
+$catAppear.Items.Add($menuShowWidget)   | Out-Null
+$menu.Items.Add($catAppear) | Out-Null
+
+$menu.Items.Add((New-Object System.Windows.Controls.Separator)) | Out-Null
+
+# --- 9. APPLICATION ---
+$catApp = New-Object System.Windows.Controls.MenuItem
+$catApp.Header = 'Application'
+
+$appSettingsSub = New-Object System.Windows.Controls.MenuItem
+$appSettingsSub.Header = 'Settings'
+$appSettingsSub.Items.Add($menuRate)    | Out-Null
+$appSettingsSub.Items.Add($menuActions) | Out-Null
+$appSettingsSub.Items.Add((New-Object System.Windows.Controls.Separator)) | Out-Null
+$appSettingsSub.Items.Add($menuReset)   | Out-Null
+
+$itemAbout = New-Object System.Windows.Controls.MenuItem
+$itemAbout.Header = 'About NetSpeedTaskbar'
+$itemAbout.Add_Click({ Show-AboutWindow })
+
+$catApp.Items.Add($appSettingsSub) | Out-Null
+$catApp.Items.Add($menuStartup)    | Out-Null
+$catApp.Items.Add($itemAbout)      | Out-Null
+$catApp.Items.Add((New-Object System.Windows.Controls.Separator)) | Out-Null
+$catApp.Items.Add($menuExit)       | Out-Null
+$menu.Items.Add($catApp) | Out-Null
+
 # Clean up mutex, runspaces, hooks, and ping resources when window closes
 $win.Add_Closed({
     try {
         Save-Config
+        Stop-RunningDiagnostics
+        if ($script:publicIpPs) {
+            try { $script:publicIpPs.Dispose() } catch { }
+            $script:publicIpPs = $null
+        }
+        if ($script:diagWindow -and $script:diagWindow.IsLoaded) {
+            try { $script:diagWindow.Close() } catch { }
+        }
         if ($script:appUsageDirty) { Save-AppUsage }
         if ($script:appHistoryWindow -and $script:appHistoryWindow.IsLoaded) {
             try { $script:appHistoryWindow.Close() } catch { }
