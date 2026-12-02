@@ -38,11 +38,28 @@ bandwidth consumers, latency monitoring, and data cap alerts.
 - Automatic Topmost Layering:
   Combines a foreground window event hook with periodic Z-order enforcement to
   stay visible above the Windows 11 taskbar.
-- Multi-Monitor & Auto-Hide Taskbar Aware:
-  Automatically detects taskbar height, auto-hide taskbars, and virtual desktop
-  bounds across multiple displays. Includes right-click Snap to Taskbar options
-  for the Primary Monitor, Current Screen, or any specific connected monitor
-  (listed with screen resolution).
+- Multi-Monitor Pinning, Per-Monitor Memory & Auto-Reposition:
+  * Automatically detects taskbar height, auto-hide taskbars, and virtual
+    desktop bounds across multiple displays.
+  * Remembers relative per-monitor positions (keyed by monitor DeviceName) so a
+    widget placed on Monitor 2 stays anchored there even when Monitor 3 is
+    connected or removed.
+  * Pin to Monitor submenu lets you pin the widget to a specific monitor with
+    automatic fallback to the Primary Monitor if the pinned display disconnects
+    (automatically restoring to the pinned monitor when it reconnects).
+  * Hooks WM_DISPLAYCHANGE, WM_DPICHANGED, and DisplaySettingsChanged to
+    auto-reposition cleanly whenever screen resolution, monitor layout, or DPI
+    scaling changes.
+  * Dynamic Snap to Taskbar submenu refreshes connected monitors on open.
+- Auto-Hide in Fullscreen / Games:
+  * Automatically detects exclusive Direct3D fullscreen games, borderless
+    fullscreen games/videos, presentation mode, and common game processes on
+    the widget's monitor, hiding the widget cleanly while fullscreen is active
+    and restoring it immediately on exit.
+  * Multi-monitor aware: fullscreen video/games on Monitor 1 will not hide a
+    widget pinned to Monitor 2.
+  * Includes a right-click "Auto-Hide in Fullscreen / Games" toggle (uncheck to
+    force-show the widget over fullscreen apps).
 
 
 --------------------------------------------------------------------------------

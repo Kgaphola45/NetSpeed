@@ -53,7 +53,10 @@ if ($PositionOnly) {
             $cfg.Left   = $null
             $cfg.Top    = $null
             $cfg.Locked = $false
-            $cfg | ConvertTo-Json -Depth 3 | Set-Content $configFile -Force
+            if ($cfg.PSObject.Properties['PinnedMonitor'])    { $cfg.PinnedMonitor    = '' }
+            if ($cfg.PSObject.Properties['LastMonitor'])      { $cfg.LastMonitor      = '' }
+            if ($cfg.PSObject.Properties['MonitorPositions']) { $cfg.MonitorPositions = @{} }
+            $cfg | ConvertTo-Json -Depth 4 | Set-Content $configFile -Force
             Write-Host "      Position reset to auto-dock on Primary Taskbar." -ForegroundColor Green
         } catch {
             Remove-Item $configFile -Force -ErrorAction SilentlyContinue

@@ -21,7 +21,8 @@ A high-performance, seamless network speed monitor built specifically for Window
     - **Middle-Click**: Instant secondary shortcut (e.g. open Windows Network Settings or Task Manager).
   - **Right Click Context Menu (Windows 11 Dark Theme)**:
     - **Lock Position**: Prevent accidental dragging.
-    - **Snap to Taskbar (Multi-Monitor)**: Realign to the tray area on your current monitor, or pick a specific screen (Monitor 1, 2, or 3).
+    - **Auto-Hide in Fullscreen / Games**: Automatically hides the widget when an exclusive fullscreen game, borderless fullscreen video/game, or common game process is active on the widget's monitor; uncheck to force-show.
+    - **Snap to Taskbar & Pin to Monitor (Multi-Monitor)**: Realign to the tray area on your current monitor or any connected screen, or **Pin to Monitor** to remember per-monitor positions across monitor connect/disconnect, auto-reposition on `WM_DISPLAYCHANGE` / `WM_DPICHANGED` (resolution & DPI changes), and automatically fall back to the Primary Monitor if the pinned display disconnects.
     - **Click Shortcuts**: Configure what Double-Click and Middle-Click do.
     - **Network Adapter**: Switch between **Auto (Active Internet Gateway)**, **All Physical Adapters**, or pin to a specific adapter (e.g. Wi-Fi, Ethernet). Automatically filters out virtual clutter from WSL, Hyper-V, and VPN tunnels.
     - **Speed Unit**: Toggle between **Bytes/s** (KB/s, MB/s) for file transfer speeds and **Bits/s** (Kbps, Mbps) matching ISP bandwidth metrics.

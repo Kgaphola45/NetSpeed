@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     NetSpeedTaskbar - Windows 11 Native Network Speed Taskbar Widget
 .DESCRIPTION
@@ -641,6 +641,135 @@ public static class Win32 {
     public static System.Threading.Tasks.Task<System.Collections.Generic.List<ProcNetSnap>> SnapshotNetworkProcessesAsync() {
         return System.Threading.Tasks.Task.Run(() => SnapshotNetworkProcesses());
     }
+
+    // -------------------------------------------------------------------------
+    // Fullscreen / Exclusive Game Detection & Per-Monitor Helpers
+    // -------------------------------------------------------------------------
+    [StructLayout(LayoutKind.Sequential)]
+    public struct RECT {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct MONITORINFOEX {
+        public int cbSize;
+        public RECT rcMonitor;
+        public RECT rcWork;
+        public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string szDevice;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder lpClassName, int nMaxCount);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFOEX lpmi);
+
+    [DllImport("shell32.dll")]
+    private static extern int SHQueryUserNotificationState(out int pquns);
+
+    private const uint MONITOR_DEFAULTTONEAREST = 2;
+
+    private static readonly System.Collections.Generic.HashSet<string> CommonGameProcesses =
+        new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+            "cs2", "csgo", "valorant", "valorant-win64-shipping", "league of legends",
+            "fortniteclient-win64-shipping", "eldenring", "cyberpunk2077", "gta5", "gtav",
+            "rdr2", "r5apex", "overwatch", "dota2", "cod", "modernwarfare", "helldivers2",
+            "bg3", "bg3_dx11", "starfield", "genshinimpact", "rocketleague", "destiny2",
+            "tslgame", "rainbowsix", "fc24", "fc25", "fifa23", "wow", "wowclassic",
+            "ffxiv_dx11", "haloinfinite", "doometernalx64vk", "witcher3", "fallout4",
+            "skyrimse", "palworld-win64-shipping", "minecraft.windows", "robloxplayerbeta",
+            "escapefromtarkov", "rustclient", "dayz_x64", "bf2042", "forzahorizon5",
+            "pathofexile", "pathofexilesteam", "diablo iv", "pubg", "warframe.x64",
+            "blackdesert64", "lostark", "marvelrivals-win64-shipping", "deadlock"
+        };
+
+    public static bool IsFullscreenOnWidgetMonitor(IntPtr widgetHwnd) {
+        try {
+            if (widgetHwnd == IntPtr.Zero) return false;
+            IntPtr fg = GetForegroundWindow();
+            if (fg == IntPtr.Zero || fg == widgetHwnd) return false;
+            if (!IsWindowVisible(fg)) return false;
+
+            // Ignore desktop shell / taskbar windows
+            var cls = new System.Text.StringBuilder(128);
+            GetClassName(fg, cls, cls.Capacity);
+            string clsName = cls.ToString();
+            if (clsName == "Progman" || clsName == "WorkerW" || clsName == "Shell_TrayWnd" ||
+                clsName == "Shell_SecondaryTrayWnd" || clsName == "Windows.UI.Core.CoreWindow" ||
+                clsName == "TaskListThumbnailWnd" || clsName == "NotifyIconOverflowWindow") {
+                return false;
+            }
+
+            // Check if foreground window is on the same monitor as our widget
+            IntPtr fgMon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+            IntPtr wMon  = MonitorFromWindow(widgetHwnd, MONITOR_DEFAULTTONEAREST);
+            if (fgMon == IntPtr.Zero || wMon == IntPtr.Zero || fgMon != wMon) {
+                return false;
+            }
+
+            // 1. Check Windows native Shell notification state (QUNS_RUNNING_D3D_FULL_SCREEN = 3, QUNS_BUSY = 2, QUNS_PRESENTATION_MODE = 4)
+            int quns = 0;
+            if (SHQueryUserNotificationState(out quns) == 0) {
+                if (quns == 3 || quns == 4) return true;
+            }
+
+            // 2. Check if foreground window covers the entire monitor (borderless fullscreen game / fullscreen video)
+            MONITORINFOEX mi = new MONITORINFOEX();
+            mi.cbSize = Marshal.SizeOf(typeof(MONITORINFOEX));
+            if (GetMonitorInfo(fgMon, ref mi)) {
+                RECT wr;
+                if (GetWindowRect(fg, out wr)) {
+                    int monW = mi.rcMonitor.Right - mi.rcMonitor.Left;
+                    int monH = mi.rcMonitor.Bottom - mi.rcMonitor.Top;
+                    int winW = wr.Right - wr.Left;
+                    int winH = wr.Bottom - wr.Top;
+
+                    bool coversMonitor = (wr.Left <= mi.rcMonitor.Left + 2 &&
+                                          wr.Top  <= mi.rcMonitor.Top + 2 &&
+                                          wr.Right  >= mi.rcMonitor.Right - 2 &&
+                                          wr.Bottom >= mi.rcMonitor.Bottom - 2 &&
+                                          winW >= monW - 4 && winH >= monH - 4);
+                    if (coversMonitor) {
+                        return true;
+                    }
+                }
+            }
+
+            // 3. Check if foreground process is a known game executable on the widget's monitor
+            uint fgPid = 0;
+            GetWindowThreadProcessId(fg, out fgPid);
+            if (fgPid > 4) {
+                try {
+                    using (var proc = System.Diagnostics.Process.GetProcessById((int)fgPid)) {
+                        if (CommonGameProcesses.Contains(proc.ProcessName)) {
+                            return true;
+                        }
+                    }
+                } catch { }
+            }
+        } catch { }
+        return false;
+    }
 }
 "@
 if (-not ([System.Management.Automation.PSTypeName]'Win32').Type) {
@@ -666,6 +795,10 @@ $defaultConfig = @{
     Left               = $null
     Top                = $null
     Locked             = $false
+    PinnedMonitor      = ''                # '' = Auto (unpinned), or monitor DeviceName (e.g. \\.\DISPLAY2)
+    LastMonitor        = ''                # Last monitor DeviceName used (preserves monitor across display changes)
+    MonitorPositions   = @{}               # Per-monitor relative offsets (OffsetRight, OffsetBottom) keyed by DeviceName
+    AutoHideFullscreen = $true             # Automatically hide when fullscreen video / game is active on widget monitor
     Theme              = 'Auto'            # Auto, Fluent, FluentLight, BluePurple, White, Cyber
     Layout             = 'Stacked'         # Stacked (2 rows), Inline (1 row)
     IntervalMs         = 1000              # 500, 1000, 2000
@@ -720,6 +853,24 @@ function Load-Config {
             $cfg.HealthAlertEnabled   = [bool]$cfg.HealthAlertEnabled
             if (-not $cfg.HealthInternetTarget) { $cfg.HealthInternetTarget = 'Auto' }
             if (-not $cfg.HealthDnsHost)        { $cfg.HealthDnsHost = 'dns.msftncsi.com' }
+            if ($null -ne $cfg.AutoHideFullscreen) { $cfg.AutoHideFullscreen = [bool]$cfg.AutoHideFullscreen } else { $cfg.AutoHideFullscreen = $true }
+            if (-not $cfg.PinnedMonitor)        { $cfg.PinnedMonitor = '' }
+            if (-not $cfg.LastMonitor)          { $cfg.LastMonitor = '' }
+            # Convert MonitorPositions PSCustomObject from JSON back to mutable hashtable
+            $monMap = @{}
+            if ($cfg.MonitorPositions -is [hashtable]) {
+                $monMap = $cfg.MonitorPositions
+            } elseif ($null -ne $cfg.MonitorPositions) {
+                foreach ($mp in $cfg.MonitorPositions.PSObject.Properties) {
+                    if ($null -ne $mp.Value) {
+                        $monMap[$mp.Name] = @{
+                            OffsetRight  = [double]$mp.Value.OffsetRight
+                            OffsetBottom = [double]$mp.Value.OffsetBottom
+                        }
+                    }
+                }
+            }
+            $cfg.MonitorPositions = $monMap
             return $cfg
         } catch { }
     }
@@ -730,7 +881,7 @@ $script:Config = Load-Config
 
 function Save-Config {
     try {
-        $script:Config | ConvertTo-Json -Depth 3 | Set-Content $configFile -Force
+        $script:Config | ConvertTo-Json -Depth 4 | Set-Content $configFile -Force
     } catch { }
 }
 
@@ -1918,101 +2069,239 @@ $container.Add_MouseLeave({
 # ------------------------------------------------------------------------------
 # 6. Windows 11 Taskbar Snapping & Multi-Monitor / Auto-Hide Support
 # ------------------------------------------------------------------------------
+function Get-WpfScaleFactor {
+    $scale = 1.0
+    try {
+        if ([System.Windows.SystemParameters]::PrimaryScreenWidth -gt 0 -and [System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width -gt 0) {
+            $scale = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width / [System.Windows.SystemParameters]::PrimaryScreenWidth
+        }
+    } catch { }
+    if ($scale -le 0) { $scale = 1.0 }
+    return $scale
+}
+
+function Get-ScreenDipBounds([System.Windows.Forms.Screen]$scr) {
+    if (-not $scr) { $scr = [System.Windows.Forms.Screen]::PrimaryScreen }
+    if ($scr.Primary) {
+        $primW = [System.Windows.SystemParameters]::PrimaryScreenWidth
+        $primH = [System.Windows.SystemParameters]::PrimaryScreenHeight
+        $work  = [System.Windows.SystemParameters]::WorkArea
+        $tbH   = $primH - $work.Height
+        $isAH  = ($tbH -lt 10)
+        if ($isAH) { $tbH = 48.0 }
+        return @{
+            Left          = 0.0
+            Top           = 0.0
+            Right         = $primW
+            Bottom        = $primH
+            Width         = $primW
+            Height        = $primH
+            WorkBottom    = $work.Bottom
+            TaskbarHeight = $tbH
+            IsAutoHide    = $isAH
+        }
+    }
+    $scale = Get-WpfScaleFactor
+    $b = $scr.Bounds
+    $w = $scr.WorkingArea
+    $tbPhys = $b.Bottom - $w.Bottom
+    $isAH = ($tbPhys -lt 10)
+    $tbDip = if ($isAH) { 48.0 } else { $tbPhys / $scale }
+    return @{
+        Left          = $b.Left / $scale
+        Top           = $b.Top / $scale
+        Right         = $b.Right / $scale
+        Bottom        = $b.Bottom / $scale
+        Width         = $b.Width / $scale
+        Height        = $b.Height / $scale
+        WorkBottom    = $w.Bottom / $scale
+        TaskbarHeight = $tbDip
+        IsAutoHide    = $isAH
+    }
+}
+
 function Get-CurrentScreen {
     try {
-        $pt = New-Object System.Drawing.Point([int]($win.Left + ($win.Width / 2)), [int]($win.Top + ($win.Height / 2)))
+        $scale = Get-WpfScaleFactor
+        $winW  = if ($win.ActualWidth -gt 0) { $win.ActualWidth } else { $win.Width }
+        $winH  = if ($win.ActualHeight -gt 0) { $win.ActualHeight } else { $win.Height }
+        $pt = New-Object System.Drawing.Point([int](($win.Left + ($winW / 2.0)) * $scale), [int](($win.Top + ($winH / 2.0)) * $scale))
         return [System.Windows.Forms.Screen]::FromPoint($pt)
     } catch {
         return [System.Windows.Forms.Screen]::PrimaryScreen
     }
 }
 
-function Snap-ToPrimaryTaskbar {
-    $primW  = [System.Windows.SystemParameters]::PrimaryScreenWidth
-    $primH  = [System.Windows.SystemParameters]::PrimaryScreenHeight
-    $work   = [System.Windows.SystemParameters]::WorkArea
-    $tbH    = $primH - $work.Height
-    $isAutoHide = ($tbH -lt 10)
-    if ($isAutoHide) { $tbH = 48 }
+function Find-ScreenByDeviceName([string]$devName) {
+    if ([string]::IsNullOrWhiteSpace($devName)) { return $null }
+    try {
+        foreach ($s in [System.Windows.Forms.Screen]::AllScreens) {
+            if ($s.DeviceName -eq $devName) { return $s }
+        }
+    } catch { }
+    return $null
+}
 
-    $winWidth  = if ($win.ActualWidth -gt 0) { $win.ActualWidth } else { $win.Width }
-    $winHeight = if ($win.ActualHeight -gt 0) { $win.ActualHeight } else { $win.Height }
-
-    $win.Left = [Math]::Max(10, ($primW - $winWidth - 240))
-    if ($isAutoHide) {
-        $win.Top = $primH - $winHeight - 4
-    } else {
-        $win.Top = $work.Bottom + [Math]::Max(0, ($tbH - $winHeight) / 2)
+function Save-PerMonitorPosition {
+    param(
+        [System.Windows.Forms.Screen]$screen = $null,
+        [bool]$saveNow = $true
+    )
+    if (-not $screen) { $screen = Get-CurrentScreen }
+    if (-not $screen) { return }
+    $b = Get-ScreenDipBounds $screen
+    if (-not ($script:Config.MonitorPositions -is [hashtable])) {
+        $script:Config.MonitorPositions = @{}
     }
-
-    $script:Config.Left = $win.Left
-    $script:Config.Top  = $win.Top
-    Save-Config
+    $script:Config.MonitorPositions[$screen.DeviceName] = @{
+        OffsetRight  = [Math]::Round($b.Right - $win.Left, 2)
+        OffsetBottom = [Math]::Round($b.Bottom - $win.Top, 2)
+    }
+    $script:Config.LastMonitor = $screen.DeviceName
+    $script:Config.Left        = $win.Left
+    $script:Config.Top         = $win.Top
+    if ($saveNow) { Save-Config }
 }
 
 function Snap-ToTaskbar {
-    param([System.Windows.Forms.Screen]$targetScreen = $null)
-    if (-not $targetScreen -or $targetScreen.Primary) {
-        Snap-ToPrimaryTaskbar
-        return
-    }
-
-    $bounds = $targetScreen.Bounds
-    $work   = $targetScreen.WorkingArea
-    $tbHeight = $bounds.Bottom - $work.Bottom
-    $isAutoHide = ($tbHeight -lt 10)
-    if ($isAutoHide) {
-        $tbHeight = 48
-    }
+    param(
+        [System.Windows.Forms.Screen]$targetScreen = $null,
+        [bool]$persist = $true
+    )
+    if (-not $targetScreen) { $targetScreen = [System.Windows.Forms.Screen]::PrimaryScreen }
+    $b = Get-ScreenDipBounds $targetScreen
 
     $winWidth  = if ($win.ActualWidth -gt 0) { $win.ActualWidth } else { $win.Width }
     $winHeight = if ($win.ActualHeight -gt 0) { $win.ActualHeight } else { $win.Height }
 
-    # Scale factor between WinForms physical coordinates and WPF DIPs
-    $scale = 1.0
-    if ([System.Windows.SystemParameters]::PrimaryScreenWidth -gt 0 -and [System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width -gt 0) {
-        $scale = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width / [System.Windows.SystemParameters]::PrimaryScreenWidth
-    }
-    if ($scale -le 0) { $scale = 1.0 }
-
-    $bLeft   = $bounds.Left / $scale
-    $bRight  = $bounds.Right / $scale
-    $bBottom = $bounds.Bottom / $scale
-    $wBottom = $work.Bottom / $scale
-
-    $win.Left = [Math]::Max($bLeft + 10, ($bRight - $winWidth - 240))
-    if ($isAutoHide) {
-        $win.Top = $bBottom - $winHeight - 4
+    $win.Left = [Math]::Max($b.Left + 10, ($b.Right - $winWidth - 240))
+    if ($b.IsAutoHide) {
+        $win.Top = $b.Bottom - $winHeight - 4
     } else {
-        $win.Top = $wBottom + [Math]::Max(0, (($tbHeight / $scale) - $winHeight) / 2)
+        $win.Top = $b.WorkBottom + [Math]::Max(0, ($b.TaskbarHeight - $winHeight) / 2.0)
     }
 
-    $script:Config.Left = $win.Left
-    $script:Config.Top  = $win.Top
-    Save-Config
+    if ($persist) {
+        Save-PerMonitorPosition -screen $targetScreen -saveNow $true
+    }
 }
 
-# Restore saved position or snap to taskbar
-if ($null -ne $script:Config.Left -and $null -ne $script:Config.Top) {
-    $virtL = [System.Windows.SystemParameters]::VirtualScreenLeft
-    $virtT = [System.Windows.SystemParameters]::VirtualScreenTop
-    $virtR = $virtL + [System.Windows.SystemParameters]::VirtualScreenWidth
-    $virtB = $virtT + [System.Windows.SystemParameters]::VirtualScreenHeight
-
-    $savedL = [double]$script:Config.Left
-    $savedT = [double]$script:Config.Top
-
-    # Window must be within virtual desktop bounds
-    if ($savedL -ge ($virtL - 10) -and $savedL -le ($virtR - 40) -and
-        $savedT -ge ($virtT - 10) -and $savedT -le ($virtB - 20)) {
-        $win.Left = $savedL
-        $win.Top  = $savedT
-    } else {
-        Snap-ToPrimaryTaskbar
-    }
-} else {
-    Snap-ToPrimaryTaskbar
+function Snap-ToPrimaryTaskbar {
+    param([bool]$persist = $true)
+    Snap-ToTaskbar -targetScreen ([System.Windows.Forms.Screen]::PrimaryScreen) -persist $persist
 }
+
+function Restore-PositionOnScreen {
+    param(
+        [System.Windows.Forms.Screen]$targetScreen,
+        [bool]$persist = $false
+    )
+    if (-not $targetScreen) { $targetScreen = [System.Windows.Forms.Screen]::PrimaryScreen }
+    $b = Get-ScreenDipBounds $targetScreen
+    $winW = if ($win.ActualWidth -gt 0) { $win.ActualWidth } else { $win.Width }
+    $winH = if ($win.ActualHeight -gt 0) { $win.ActualHeight } else { $win.Height }
+
+    if ($script:Config.MonitorPositions -is [hashtable] -and $script:Config.MonitorPositions.ContainsKey($targetScreen.DeviceName)) {
+        $mp = $script:Config.MonitorPositions[$targetScreen.DeviceName]
+        $calcL = $b.Right  - [double]$mp.OffsetRight
+        $calcT = $b.Bottom - [double]$mp.OffsetBottom
+
+        # Clamp safely inside the target monitor's bounds (handles resolution / DPI shrinks)
+        $minL = $b.Left
+        $maxL = [Math]::Max($b.Left, $b.Right - $winW)
+        $minT = $b.Top
+        $maxT = [Math]::Max($b.Top, $b.Bottom - $winH)
+
+        $win.Left = [Math]::Max($minL, [Math]::Min($maxL, $calcL))
+        $win.Top  = [Math]::Max($minT, [Math]::Min($maxT, $calcT))
+        if ($persist) {
+            $script:Config.Left = $win.Left
+            $script:Config.Top  = $win.Top
+            Save-Config
+        }
+    } else {
+        Snap-ToTaskbar -targetScreen $targetScreen -persist $persist
+    }
+}
+
+function Reconcile-MonitorPosition {
+    try {
+        # 1. If pinned to a specific monitor, honor it if connected; otherwise fall back to Primary without losing the pin
+        if (-not [string]::IsNullOrWhiteSpace($script:Config.PinnedMonitor)) {
+            $pinnedScr = Find-ScreenByDeviceName $script:Config.PinnedMonitor
+            if ($pinnedScr) {
+                Restore-PositionOnScreen -targetScreen $pinnedScr -persist $false
+            } else {
+                # Fallback when pinned monitor disconnects
+                Restore-PositionOnScreen -targetScreen ([System.Windows.Forms.Screen]::PrimaryScreen) -persist $false
+            }
+            return
+        }
+
+        # 2. If unpinned, stay anchored to the last monitor used (even if another monitor was added/removed or resolution changed)
+        if (-not [string]::IsNullOrWhiteSpace($script:Config.LastMonitor)) {
+            $lastScr = Find-ScreenByDeviceName $script:Config.LastMonitor
+            if ($lastScr) {
+                Restore-PositionOnScreen -targetScreen $lastScr -persist $false
+                return
+            }
+        }
+
+        # 3. Legacy fallback: restore saved global coordinates if still inside virtual desktop bounds
+        if ($null -ne $script:Config.Left -and $null -ne $script:Config.Top) {
+            $virtL = [System.Windows.SystemParameters]::VirtualScreenLeft
+            $virtT = [System.Windows.SystemParameters]::VirtualScreenTop
+            $virtR = $virtL + [System.Windows.SystemParameters]::VirtualScreenWidth
+            $virtB = $virtT + [System.Windows.SystemParameters]::VirtualScreenHeight
+
+            $savedL = [double]$script:Config.Left
+            $savedT = [double]$script:Config.Top
+
+            if ($savedL -ge ($virtL - 10) -and $savedL -le ($virtR - 40) -and
+                $savedT -ge ($virtT - 10) -and $savedT -le ($virtB - 20)) {
+                $win.Left = $savedL
+                $win.Top  = $savedT
+                Save-PerMonitorPosition -screen (Get-CurrentScreen) -saveNow $false
+                return
+            }
+        }
+
+        Snap-ToPrimaryTaskbar -persist $true
+    } catch {
+        try { Snap-ToPrimaryTaskbar -persist $false } catch { }
+    }
+}
+
+# Initial monitor placement on startup
+Reconcile-MonitorPosition
+
+# Debounced timer for WM_DISPLAYCHANGE / WM_DPICHANGED / DisplaySettingsChanged
+$script:displayReconcileTimer = New-Object System.Windows.Threading.DispatcherTimer
+$script:displayReconcileTimer.Interval = [TimeSpan]::FromMilliseconds(350)
+$script:displayReconcileTimer.Add_Tick({
+    $script:displayReconcileTimer.Stop()
+    Reconcile-MonitorPosition
+    if ($script:hwnd -ne [IntPtr]::Zero -and -not $script:isAutoHidden) {
+        [Win32]::ForceTopmost($script:hwnd)
+    }
+})
+
+function Schedule-MonitorReconcile {
+    try {
+        $script:displayReconcileTimer.Stop()
+        $script:displayReconcileTimer.Start()
+    } catch { }
+}
+
+$script:displaySettingsHandler = [System.EventHandler]{
+    param($s, $e)
+    try {
+        $win.Dispatcher.BeginInvoke([Action]{ Schedule-MonitorReconcile }) | Out-Null
+    } catch { }
+}
+try {
+    [Microsoft.Win32.SystemEvents]::add_DisplaySettingsChanged($script:displaySettingsHandler)
+} catch { }
 
 # ------------------------------------------------------------------------------
 # 7. Drag & Drop Repositioning & Configurable Click Actions
@@ -2046,9 +2335,7 @@ $container.Add_MouseLeftButtonDown({
     if (-not $script:Config.Locked) {
         try {
             $win.DragMove()
-            $script:Config.Left = $win.Left
-            $script:Config.Top  = $win.Top
-            Save-Config
+            Save-PerMonitorPosition -screen (Get-CurrentScreen) -saveNow $true
         } catch { }
     }
 })
@@ -2678,40 +2965,148 @@ $menuLock.Add_Click({
 })
 $menu.Items.Add($menuLock) | Out-Null
 
-# Snap to Taskbar Submenu (Multi-Monitor aware)
+# Auto-Hide in Fullscreen / Games (uncheck to Force-Show)
+$script:isAutoHidden = $false
+
+function Update-FullscreenAutoHide {
+    try {
+        if ($script:hwnd -eq [IntPtr]::Zero) { return }
+        if (-not $script:Config.AutoHideFullscreen) {
+            if ($script:isAutoHidden) {
+                $script:isAutoHidden = $false
+                $win.Visibility = [System.Windows.Visibility]::Visible
+                [Win32]::ForceTopmost($script:hwnd)
+            }
+            return
+        }
+
+        # Don't auto-hide while the user has the right-click menu open
+        if ($menu -and $menu.IsOpen) { return }
+
+        $fsActive = [Win32]::IsFullscreenOnWidgetMonitor($script:hwnd)
+        if ($fsActive -and -not $script:isAutoHidden) {
+            $script:isAutoHidden = $true
+            $win.Visibility = [System.Windows.Visibility]::Hidden
+        } elseif (-not $fsActive -and $script:isAutoHidden) {
+            $script:isAutoHidden = $false
+            $win.Visibility = [System.Windows.Visibility]::Visible
+            [Win32]::ForceTopmost($script:hwnd)
+        }
+    } catch { }
+}
+
+$menuAutoHideFs = New-Object System.Windows.Controls.MenuItem
+$menuAutoHideFs.Header      = 'Auto-Hide in Fullscreen / Games'
+$menuAutoHideFs.IsCheckable = $true
+$menuAutoHideFs.IsChecked   = [bool]$script:Config.AutoHideFullscreen
+$menuAutoHideFs.ToolTip     = 'Uncheck to force-show the widget over fullscreen videos and games'
+$menuAutoHideFs.Add_Click({
+    $script:Config.AutoHideFullscreen = $menuAutoHideFs.IsChecked
+    Save-Config
+    Update-FullscreenAutoHide
+})
+$menu.Items.Add($menuAutoHideFs) | Out-Null
+
+# Snap to Taskbar Submenu (Dynamic Multi-Monitor aware)
 $menuSnap = New-Object System.Windows.Controls.MenuItem
 $menuSnap.Header = 'Snap to Taskbar'
 
-$snapPrimaryItem = New-Object System.Windows.Controls.MenuItem
-$snapPrimaryItem.Header = 'Snap to Primary Monitor'
-$snapPrimaryItem.Add_Click({ Snap-ToPrimaryTaskbar })
-$menuSnap.Items.Add($snapPrimaryItem) | Out-Null
+function Populate-SnapMenu {
+    $menuSnap.Items.Clear()
 
-$snapCurrentItem = New-Object System.Windows.Controls.MenuItem
-$snapCurrentItem.Header = 'Snap to Current Screen'
-$snapCurrentItem.Add_Click({ Snap-ToTaskbar (Get-CurrentScreen) })
-$menuSnap.Items.Add($snapCurrentItem) | Out-Null
+    $snapPrimaryItem = New-Object System.Windows.Controls.MenuItem
+    $snapPrimaryItem.Header = 'Snap to Primary Monitor'
+    $snapPrimaryItem.Add_Click({ Snap-ToPrimaryTaskbar })
+    $menuSnap.Items.Add($snapPrimaryItem) | Out-Null
 
-try {
-    $screens = [System.Windows.Forms.Screen]::AllScreens
-    if ($screens.Count -gt 1) {
-        $menuSnap.Items.Add((New-Object System.Windows.Controls.Separator)) | Out-Null
+    $snapCurrentItem = New-Object System.Windows.Controls.MenuItem
+    $snapCurrentItem.Header = 'Snap to Current Screen'
+    $snapCurrentItem.Add_Click({ Snap-ToTaskbar (Get-CurrentScreen) })
+    $menuSnap.Items.Add($snapCurrentItem) | Out-Null
+
+    try {
+        $screens = [System.Windows.Forms.Screen]::AllScreens
+        if ($screens.Count -gt 1) {
+            $menuSnap.Items.Add((New-Object System.Windows.Controls.Separator)) | Out-Null
+            for ($si = 0; $si -lt $screens.Count; $si++) {
+                $scr = $screens[$si]
+                $itemScr = New-Object System.Windows.Controls.MenuItem
+                $primLabel = if ($scr.Primary) { ' (Primary)' } else { '' }
+                $itemScr.Header = "Monitor $($si + 1)$primLabel - $($scr.Bounds.Width)x$($scr.Bounds.Height)"
+                $itemScr.Tag = $scr.DeviceName
+                $itemScr.Add_Click({
+                    param($s, $e)
+                    $target = Find-ScreenByDeviceName ([string]$s.Tag)
+                    if ($target) { Snap-ToTaskbar $target }
+                })
+                $menuSnap.Items.Add($itemScr) | Out-Null
+            }
+        }
+    } catch { }
+}
+Populate-SnapMenu
+$menuSnap.Add_SubmenuOpened({ Populate-SnapMenu })
+$menu.Items.Add($menuSnap) | Out-Null
+
+# Pin to Specific Monitor Submenu (Per-Monitor Position + Disconnect Fallback)
+$menuPinMonitor = New-Object System.Windows.Controls.MenuItem
+$menuPinMonitor.Header = 'Pin to Monitor'
+
+function Populate-PinMonitorMenu {
+    $menuPinMonitor.Items.Clear()
+    $curPin = [string]$script:Config.PinnedMonitor
+
+    $itemAutoPin = New-Object System.Windows.Controls.MenuItem
+    $itemAutoPin.Header    = 'Auto (Unpinned - Remember Last Monitor)'
+    $itemAutoPin.IsChecked = [string]::IsNullOrWhiteSpace($curPin)
+    $itemAutoPin.Add_Click({
+        $script:Config.PinnedMonitor = ''
+        Save-Config
+    })
+    $menuPinMonitor.Items.Add($itemAutoPin) | Out-Null
+    $menuPinMonitor.Items.Add((New-Object System.Windows.Controls.Separator)) | Out-Null
+
+    $pinnedFound = $false
+    try {
+        $screens = [System.Windows.Forms.Screen]::AllScreens
         for ($si = 0; $si -lt $screens.Count; $si++) {
             $scr = $screens[$si]
-            $itemScr = New-Object System.Windows.Controls.MenuItem
+            $dev = $scr.DeviceName
+            $isPinned = ($curPin -eq $dev)
+            if ($isPinned) { $pinnedFound = $true }
             $primLabel = if ($scr.Primary) { ' (Primary)' } else { '' }
-            $itemScr.Header = "Monitor $($si + 1)$primLabel - $($scr.Bounds.Width)x$($scr.Bounds.Height)"
-            $itemScr.Tag = $scr
-            $itemScr.Add_Click({
+            $itemPin = New-Object System.Windows.Controls.MenuItem
+            $itemPin.Header    = "Monitor $($si + 1)$primLabel - $($scr.Bounds.Width)x$($scr.Bounds.Height)"
+            $itemPin.Tag       = $dev
+            $itemPin.IsChecked = $isPinned
+            $itemPin.Add_Click({
                 param($s, $e)
-                Snap-ToTaskbar $s.Tag
+                $devName = [string]$s.Tag
+                $script:Config.PinnedMonitor = $devName
+                $target = Find-ScreenByDeviceName $devName
+                if ($target) {
+                    Restore-PositionOnScreen -targetScreen $target -persist $true
+                    Save-PerMonitorPosition -screen $target -saveNow $true
+                } else {
+                    Save-Config
+                }
             })
-            $menuSnap.Items.Add($itemScr) | Out-Null
+            $menuPinMonitor.Items.Add($itemPin) | Out-Null
         }
-    }
-} catch { }
+    } catch { }
 
-$menu.Items.Add($menuSnap) | Out-Null
+    if (-not [string]::IsNullOrWhiteSpace($curPin) -and -not $pinnedFound) {
+        $menuPinMonitor.Items.Add((New-Object System.Windows.Controls.Separator)) | Out-Null
+        $itemDisc = New-Object System.Windows.Controls.MenuItem
+        $itemDisc.Header    = "Pinned: $curPin (Disconnected - Fallback Active)"
+        $itemDisc.IsChecked = $true
+        $itemDisc.IsEnabled = $false
+        $menuPinMonitor.Items.Add($itemDisc) | Out-Null
+    }
+}
+Populate-PinMonitorMenu
+$menuPinMonitor.Add_SubmenuOpened({ Populate-PinMonitorMenu })
+$menu.Items.Add($menuPinMonitor) | Out-Null
 
 # Click Shortcuts Submenu
 $menuActions = New-Object System.Windows.Controls.MenuItem
@@ -4446,17 +4841,30 @@ $win.Add_Closed({
             [Win32]::UnhookWinEvent($script:hWinEventHook) | Out-Null
             $script:hWinEventHook = [IntPtr]::Zero
         }
+        if ($script:displayReconcileTimer) {
+            $script:displayReconcileTimer.Stop()
+            $script:displayReconcileTimer = $null
+        }
+        if ($script:displaySettingsHandler) {
+            try { [Microsoft.Win32.SystemEvents]::remove_DisplaySettingsChanged($script:displaySettingsHandler) } catch { }
+            $script:displaySettingsHandler = $null
+        }
+        if ($script:hwndSource -and $script:wndProcHook) {
+            try { $script:hwndSource.RemoveHook($script:wndProcHook) } catch { }
+        }
     } catch { }
 })
 
 $container.ContextMenu = $menu
 
 # ------------------------------------------------------------------------------
-# 9. Taskbar Attachment & Anti-Minimization (Win32 Hooking)
+# 9. Taskbar Attachment, Display Change Hooks & Anti-Minimization (Win32 Hooking)
 # ------------------------------------------------------------------------------
 $script:hwnd = [IntPtr]::Zero
 $script:hWinEventHook = [IntPtr]::Zero
 $script:winEventDelegate = $null
+$script:hwndSource = $null
+$script:wndProcHook = $null
 
 $win.Add_SourceInitialized({
     $helper = New-Object System.Windows.Interop.WindowInteropHelper($win)
@@ -4467,16 +4875,34 @@ $win.Add_SourceInitialized({
     $newExStyle = [IntPtr]($exStyle.ToInt64() -bor [Win32]::WS_EX_TOOLWINDOW -bor [Win32]::WS_EX_NOACTIVATE -bor [Win32]::WS_EX_TOPMOST)
     [Win32]::SetWindowLong($script:hwnd, [Win32]::GWL_EXSTYLE, $newExStyle) | Out-Null
 
+    # Hook WM_DISPLAYCHANGE (0x007E) & WM_DPICHANGED (0x02E0) for instant multi-monitor & scaling auto-reposition
+    try {
+        $script:hwndSource = [System.Windows.Interop.HwndSource]::FromHwnd($script:hwnd)
+        if ($script:hwndSource) {
+            $script:wndProcHook = [System.Windows.Interop.HwndSourceHook]{
+                param([IntPtr]$hwnd, [int]$msg, [IntPtr]$wParam, [IntPtr]$lParam, [ref]$handled)
+                if ($msg -eq 0x007E -or $msg -eq 0x02E0) {
+                    Schedule-MonitorReconcile
+                }
+                return [IntPtr]::Zero
+            }
+            $script:hwndSource.AddHook($script:wndProcHook)
+        }
+    } catch { }
+
     # Reassert HWND_TOPMOST over taskbar
-    [Win32]::ForceTopmost($script:hwnd)
+    if (-not $script:isAutoHidden) {
+        [Win32]::ForceTopmost($script:hwnd)
+    }
 
     # Global Foreground Event Hook:
-    # Whenever the user clicks anywhere on the taskbar or switches windows, immediately ensure topmost
+    # Check fullscreen auto-hide and maintain topmost when not auto-hidden
     try {
         $script:winEventDelegate = [Win32+WinEventDelegate]{
             param($hHook, $eventType, $hwnd, $idObject, $idChild, $dwEventThread, $dwmsEventTime)
             try {
-                if ($script:hwnd -and $script:hwnd -ne [IntPtr]::Zero) {
+                Update-FullscreenAutoHide
+                if ($script:hwnd -and $script:hwnd -ne [IntPtr]::Zero -and -not $script:isAutoHidden) {
                     [Win32]::ForceTopmost($script:hwnd)
                 }
             } catch { }
@@ -4495,7 +4921,7 @@ $win.Add_SourceInitialized({
 
 $win.Add_Deactivated({
     try {
-        if ($script:hwnd -and $script:hwnd -ne [IntPtr]::Zero) {
+        if ($script:hwnd -and $script:hwnd -ne [IntPtr]::Zero -and -not $script:isAutoHidden) {
             [Win32]::ForceTopmost($script:hwnd)
         }
     } catch { }
@@ -5412,8 +5838,9 @@ $timer.Add_Tick({
         }
     }
 
-    # Continuously maintain Z-Order on top of taskbar on every tick
-    if ($script:hwnd -ne [IntPtr]::Zero) {
+    # Check Fullscreen / Game Auto-Hide & maintain Z-Order on top of taskbar
+    Update-FullscreenAutoHide
+    if ($script:hwnd -ne [IntPtr]::Zero -and -not $script:isAutoHidden) {
         [Win32]::ForceTopmost($script:hwnd)
     }
 })
