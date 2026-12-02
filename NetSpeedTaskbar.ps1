@@ -26,7 +26,7 @@ $script:StartupCliCommand = ''
 if ($args -and $args.Count -gt 0) {
     foreach ($a in $args) {
         $al = ([string]$a).Trim().ToLower()
-        if ($al -in '--toggle-widget','--toggle-mini-dashboard','--open-dashboard','--dashboard','--run-diagnostics','--flush-dns','--check-health','--snap') {
+        if ($al -in '--toggle-widget','--toggle-mini-dashboard','--open-dashboard','--dashboard','--run-diagnostics','--flush-dns','--check-health','--snap','--devices') {
             $script:StartupCliCommand = $al
             break
         }
@@ -5389,6 +5389,369 @@ function Start-TcpConnectionsSnapshot {
     } catch { }
 }
 
+# ==============================================================================
+# DEVICES ON MY NETWORK (Windows neighbor / ARP table, zero admin)
+# - Passive by default: reads the Windows neighbor cache (Get-NetNeighbor).
+# - Optional "Scan Subnet": pings the local subnet (max 254 hosts) ONLY on click
+#   so idle devices appear in the neighbor cache.
+# - Vendor names come from the official IEEE OUI registry, downloaded ONLY when
+#   the user clicks "Download Vendor List" (stored locally as oui.tsv).
+# - Known devices are remembered locally (devices.json) to flag NEW devices.
+# ==============================================================================
+$script:lanDevices        = @()
+$script:lanScanPs         = $null
+$script:lanScanAsync      = $null
+$script:lanScanTimer      = $null
+$script:lanScanStatus     = 'Not scanned yet. Click Refresh to read the Windows neighbor table.'
+$script:lanLastScan       = [DateTime]::MinValue
+$script:lanScanContext    = $null
+$script:ouiPs             = $null
+$script:ouiAsync          = $null
+$script:ouiTimer          = $null
+$script:ouiPath           = Join-Path $configDir 'oui.tsv'
+$script:knownDevicesPath  = Join-Path $configDir 'devices.json'
+$script:knownDevices      = @{}
+
+function Load-KnownDevices {
+    $script:knownDevices = @{}
+    try {
+        if (Test-Path $script:knownDevicesPath) {
+            $obj = Get-Content -Path $script:knownDevicesPath -Raw -ErrorAction Stop | ConvertFrom-Json
+            foreach ($p in $obj.PSObject.Properties) {
+                $script:knownDevices[$p.Name] = @{
+                    FirstSeen = [string]$p.Value.FirstSeen
+                    LastSeen  = [string]$p.Value.LastSeen
+                    LastIp    = [string]$p.Value.LastIp
+                    Name      = [string]$p.Value.Name
+                    New       = [bool]$p.Value.New
+                }
+            }
+        }
+    } catch { $script:knownDevices = @{} }
+}
+
+function Save-KnownDevices {
+    try {
+        if (-not (Test-Path $configDir)) { New-Item -ItemType Directory -Path $configDir -Force | Out-Null }
+        $script:knownDevices | ConvertTo-Json -Depth 4 | Set-Content -Path $script:knownDevicesPath -Encoding UTF8 -Force
+    } catch { }
+}
+Load-KnownDevices
+
+function Test-RandomizedMac([string]$mac) {
+    # Locally administered bit set (2nd hex digit 2/6/A/E) = private/randomized MAC (phones, Windows random HW address)
+    if (-not $mac -or $mac.Length -lt 2) { return $false }
+    return ('26AE'.IndexOf([char]::ToUpper($mac[1])) -ge 0)
+}
+
+function Get-LanSweepTargets([string]$localIp, [int]$prefixLen) {
+    $targets = New-Object 'System.Collections.Generic.List[string]'
+    try {
+        $b = ([System.Net.IPAddress]::Parse($localIp)).GetAddressBytes()
+        $ipNum = ([uint64]$b[0] -shl 24) + ([uint64]$b[1] -shl 16) + ([uint64]$b[2] -shl 8) + [uint64]$b[3]
+        # Never sweep more than a /24 (254 hosts)
+        $eff   = [Math]::Max(24, [Math]::Min(30, $prefixLen))
+        $full  = [uint64]4294967295
+        $mask  = ($full -shl (32 - $eff)) -band $full
+        $net   = $ipNum -band $mask
+        $bcast = $net + ($full - $mask)
+        for ($n = $net + 1; $n -lt $bcast; $n++) {
+            if ($n -eq $ipNum) { continue }
+            $targets.Add(('{0}.{1}.{2}.{3}' -f (($n -shr 24) -band 255), (($n -shr 16) -band 255), (($n -shr 8) -band 255), ($n -band 255)))
+        }
+    } catch { }
+    return ,$targets.ToArray()
+}
+
+function Start-LanDeviceScan([bool]$sweep = $false) {
+    if ($script:lanScanPs) { return }
+    try {
+        $ifs = @(Get-TargetInterfaces)
+        if ($ifs.Count -eq 0) {
+            $script:lanDevices    = @()
+            $script:lanScanStatus = 'No active network adapter - connect to a network to list devices.'
+            if ($script:dashCtx -and $script:dashCtx.ActivePage -eq 'Devices' -and $script:dashRefreshAct) { & $script:dashRefreshAct $true }
+            return
+        }
+        $ifc  = $ifs[0]
+        $ipp  = $ifc.GetIPProperties()
+        $idx  = 0
+        try { $idx = $ipp.GetIPv4Properties().Index } catch { }
+        if ($idx -le 0) { try { $idx = $ipp.GetIPv6Properties().Index } catch { } }
+
+        $u4 = $ipp.UnicastAddresses | Where-Object { $_.Address.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork } | Select-Object -First 1
+        $localIp   = if ($u4) { $u4.Address.ToString() } else { '' }
+        $prefixLen = 24
+        if ($u4) { try { $prefixLen = [int]$u4.PrefixLength } catch { } }
+        $gwObj = $ipp.GatewayAddresses | Where-Object { $_.Address.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork -and $_.Address.ToString() -ne '0.0.0.0' } | Select-Object -First 1
+        $gwIp  = if ($gwObj) { $gwObj.Address.ToString() } else { '' }
+        $macRaw = ''
+        try { $macRaw = $ifc.GetPhysicalAddress().ToString() } catch { }
+        $ownMac = if ($macRaw.Length -eq 12) { ($macRaw -split '(..)' | Where-Object { $_ }) -join '-' } else { '' }
+
+        $targets = @()
+        if ($sweep -and $localIp) { $targets = Get-LanSweepTargets $localIp $prefixLen }
+
+        $script:lanScanContext = @{
+            AdapterName = $ifc.Name
+            LocalIp     = $localIp
+            OwnMac      = $ownMac.ToUpper()
+            GatewayIp   = $gwIp
+            Swept       = $targets.Count
+        }
+        $script:lanScanStatus = if ($sweep -and $targets.Count -gt 0) { "Scanning subnet ($($targets.Count) addresses) on $($ifc.Name)..." } else { "Reading Windows neighbor table on $($ifc.Name)..." }
+        if ($script:dashCtx -and $script:dashCtx.ActivePage -eq 'Devices' -and $script:dashRefreshAct) { & $script:dashRefreshAct $true }
+
+        $ps = [powershell]::Create()
+        [void]$ps.AddScript({
+            param($ifIndex, $sweepTargets, $ouiPath)
+            $out = New-Object 'System.Collections.Generic.List[object]'
+            try {
+                # Optional subnet ping sweep (only when user clicked "Scan Subnet")
+                if ($sweepTargets -and $sweepTargets.Count -gt 0) {
+                    $batch = 64
+                    for ($i = 0; $i -lt $sweepTargets.Count; $i += $batch) {
+                        $last  = [Math]::Min($i + $batch, $sweepTargets.Count) - 1
+                        $pings = @(); $tasks = @()
+                        foreach ($ip in $sweepTargets[$i..$last]) {
+                            try {
+                                $p = New-Object System.Net.NetworkInformation.Ping
+                                $pings += $p
+                                $tasks += $p.SendPingAsync([string]$ip, 350)
+                            } catch { }
+                        }
+                        if ($tasks.Count -gt 0) { try { [System.Threading.Tasks.Task]::WaitAll([System.Threading.Tasks.Task[]]$tasks, 2500) | Out-Null } catch { } }
+                        foreach ($p in $pings) { try { $p.Dispose() } catch { } }
+                    }
+                    Start-Sleep -Milliseconds 400
+                }
+
+                $nbrs = @()
+                if ($ifIndex -gt 0) { $nbrs = @(Get-NetNeighbor -InterfaceIndex $ifIndex -ErrorAction SilentlyContinue) }
+                else { $nbrs = @(Get-NetNeighbor -ErrorAction SilentlyContinue) }
+
+                $byMac = @{}
+                foreach ($n in $nbrs) {
+                    $st  = [string]$n.State
+                    $mac = ([string]$n.LinkLayerAddress).ToUpper()
+                    $ip  = [string]$n.IPAddress
+                    if ($st -in @('Unreachable', 'Incomplete')) { continue }
+                    if (-not $mac -or $mac.Length -lt 17) { continue }
+                    if ($mac -match '^(00-00-00-00-00-00|FF-FF-FF-FF-FF-FF|01-00-5E|33-33)') { continue }
+                    if ($ip -match '^(224\.|239\.|255\.)' -or $ip -match '^(?i)ff[0-9a-f]{2}:') { continue }
+                    if (-not $byMac.ContainsKey($mac)) {
+                        $byMac[$mac] = @{ Mac = $mac; Ipv4 = New-Object 'System.Collections.Generic.List[string]'; Ipv6 = New-Object 'System.Collections.Generic.List[string]'; State = $st }
+                    }
+                    $e = $byMac[$mac]
+                    if ($ip.Contains(':')) { if (-not $e.Ipv6.Contains($ip)) { $e.Ipv6.Add($ip) } }
+                    else { if (-not $e.Ipv4.Contains($ip)) { $e.Ipv4.Add($ip) } }
+                    if ($st -eq 'Reachable') { $e.State = 'Reachable' }
+                    elseif ($e.State -ne 'Reachable' -and $st -in @('Delay', 'Probe')) { $e.State = $st }
+                }
+
+                # Reverse DNS / LLMNR host names in parallel (bounded wait)
+                $dnsTasks = @{}
+                foreach ($e in $byMac.Values) {
+                    if ($e.Ipv4.Count -gt 0) { try { $dnsTasks[$e.Mac] = [System.Net.Dns]::GetHostEntryAsync($e.Ipv4[0]) } catch { } }
+                }
+                if ($dnsTasks.Count -gt 0) {
+                    try { [System.Threading.Tasks.Task]::WaitAll([System.Threading.Tasks.Task[]]@($dnsTasks.Values), 2500) | Out-Null } catch { }
+                }
+
+                # Vendor lookup from locally cached IEEE OUI registry (only prefixes we need)
+                $needed = @{}
+                foreach ($e in $byMac.Values) { $needed[$e.Mac.Replace('-', '').Substring(0, 6)] = '' }
+                if ($ouiPath -and (Test-Path $ouiPath) -and $needed.Count -gt 0) {
+                    try {
+                        foreach ($line in [System.IO.File]::ReadLines($ouiPath)) {
+                            if ($line.Length -gt 7) {
+                                $pfx = $line.Substring(0, 6)
+                                if ($needed.ContainsKey($pfx)) { $needed[$pfx] = $line.Substring(7) }
+                            }
+                        }
+                    } catch { }
+                }
+
+                foreach ($e in $byMac.Values) {
+                    $hn = ''
+                    if ($dnsTasks.ContainsKey($e.Mac)) {
+                        $t = $dnsTasks[$e.Mac]
+                        if ($t.Status -eq [System.Threading.Tasks.TaskStatus]::RanToCompletion -and $t.Result -and $t.Result.HostName) {
+                            $hn = [string]$t.Result.HostName
+                            if ($hn -eq $e.Ipv4[0] -or $hn -match '^([0-9A-Fa-f]{2}[-:]){5}[0-9A-Fa-f]{2}') { $hn = '' }
+                        }
+                    }
+                    $out.Add([PSCustomObject]@{
+                        Mac      = $e.Mac
+                        Ipv4     = if ($e.Ipv4.Count -gt 0) { $e.Ipv4[0] } else { '' }
+                        Ipv6     = (@($e.Ipv6) -join ', ')
+                        State    = $e.State
+                        HostName = $hn
+                        Vendor   = [string]$needed[$e.Mac.Replace('-', '').Substring(0, 6)]
+                    })
+                }
+            } catch { }
+            return ,$out.ToArray()
+        }).AddArgument([int]$idx).AddArgument([string[]]$targets).AddArgument([string]$script:ouiPath)
+
+        $script:lanScanPs    = $ps
+        $script:lanScanAsync = $ps.BeginInvoke()
+
+        $t = New-Object System.Windows.Threading.DispatcherTimer
+        $t.Interval = [TimeSpan]::FromMilliseconds(250)
+        $script:lanScanTimer = $t
+        $t.Add_Tick({
+            if (-not ($script:lanScanAsync -and $script:lanScanAsync.IsCompleted)) { return }
+            if ($script:lanScanTimer) { $script:lanScanTimer.Stop(); $script:lanScanTimer = $null }
+            $raw = @()
+            try {
+                $res = $script:lanScanPs.EndInvoke($script:lanScanAsync)
+                foreach ($item in $res) { if ($item -is [System.Array]) { $raw += $item } elseif ($item) { $raw += $item } }
+            } catch { $raw = @() }
+            finally {
+                if ($script:lanScanPs) { try { $script:lanScanPs.Dispose() } catch { }; $script:lanScanPs = $null; $script:lanScanAsync = $null }
+            }
+            Complete-LanDeviceScan $raw
+        })
+        $t.Start()
+    } catch {
+        $script:lanScanStatus = "Device scan failed: $($_.Exception.Message)"
+        if ($script:lanScanPs) { try { $script:lanScanPs.Dispose() } catch { }; $script:lanScanPs = $null }
+    }
+}
+
+function Complete-LanDeviceScan($raw) {
+    $ctxScan  = $script:lanScanContext
+    $nowStr   = [DateTime]::Now.ToString('yyyy-MM-dd HH:mm:ss')
+    $isFirstEver = ($script:knownDevices.Count -eq 0)
+    $newCount = 0
+    $rows = New-Object 'System.Collections.Generic.List[object]'
+
+    # This PC (never appears in its own neighbor table)
+    if ($ctxScan -and $ctxScan.LocalIp) {
+        $rows.Add([PSCustomObject]@{
+            Name = "$env:COMPUTERNAME (This PC)"; Ipv4 = $ctxScan.LocalIp; Ipv6 = ''; Mac = $ctxScan.OwnMac
+            Vendor = ''; State = 'Self'; Role = 'ThisPC'; IsNew = $false; IsRandom = (Test-RandomizedMac $ctxScan.OwnMac); FirstSeen = ''
+        })
+    }
+
+    foreach ($d in $raw) {
+        if (-not $d -or -not $d.Mac) { continue }
+        if ($ctxScan -and $d.Mac -eq $ctxScan.OwnMac) { continue }
+        $role = if ($ctxScan -and $ctxScan.GatewayIp -and $d.Ipv4 -eq $ctxScan.GatewayIp) { 'Router' } else { 'Device' }
+        $isRandom = Test-RandomizedMac $d.Mac
+        $vendor = if ($d.Vendor) { $d.Vendor } elseif ($isRandom) { 'Private (randomized) address' } else { '' }
+
+        $isNew = $false
+        if ($script:knownDevices.ContainsKey($d.Mac)) {
+            $k = $script:knownDevices[$d.Mac]
+            $k.LastSeen = $nowStr; $k.LastIp = $d.Ipv4
+            if ($d.HostName) { $k.Name = $d.HostName }
+            try { $isNew = [bool]$k.New -and ([DateTime]::Now - [DateTime]::Parse($k.FirstSeen)).TotalHours -lt 24 } catch { }
+        } else {
+            $script:knownDevices[$d.Mac] = @{ FirstSeen = $nowStr; LastSeen = $nowStr; LastIp = $d.Ipv4; Name = $d.HostName; New = (-not $isFirstEver) }
+            if (-not $isFirstEver) {
+                $isNew = $true; $newCount++
+                $label = if ($d.HostName) { $d.HostName } elseif ($vendor) { $vendor } else { 'Unknown device' }
+                Add-NetworkEvent 'Warning' 'Device' "New device seen on network: $label ($($d.Ipv4), $($d.Mac))"
+            }
+        }
+        $nm = if ($d.HostName) { $d.HostName } elseif ($script:knownDevices[$d.Mac].Name) { $script:knownDevices[$d.Mac].Name } else { '' }
+        $rows.Add([PSCustomObject]@{
+            Name = $nm; Ipv4 = $d.Ipv4; Ipv6 = $d.Ipv6; Mac = $d.Mac; Vendor = $vendor; State = $d.State
+            Role = $role; IsNew = $isNew; IsRandom = $isRandom; FirstSeen = $script:knownDevices[$d.Mac].FirstSeen
+        })
+    }
+
+    # Sort: This PC, Router, then by IPv4 numerically
+    $script:lanDevices = @($rows | Sort-Object @{ Expression = { if ($_.Role -eq 'ThisPC') { 0 } elseif ($_.Role -eq 'Router') { 1 } else { 2 } } },
+        @{ Expression = { try { $bb = ([System.Net.IPAddress]::Parse($_.Ipv4)).GetAddressBytes(); ([uint64]$bb[0] -shl 24) + ([uint64]$bb[1] -shl 16) + ([uint64]$bb[2] -shl 8) + [uint64]$bb[3] } catch { [uint64]::MaxValue } } })
+
+    Save-KnownDevices
+    $script:lanLastScan = [DateTime]::Now
+    $others = [Math]::Max(0, $script:lanDevices.Count - 1)
+    $vendNote = if (Test-Path $script:ouiPath) { '' } else { '  Tip: click "Download Vendor List" to show manufacturer names.' }
+    $newNote  = if ($newCount -gt 0) { "  $newCount new device(s) detected." } elseif ($isFirstEver -and $others -gt 0) { '  Baseline saved - future new devices will be flagged.' } else { '' }
+    $adp = if ($ctxScan) { $ctxScan.AdapterName } else { '--' }
+    $script:lanScanStatus = "Last scan $([DateTime]::Now.ToString('HH:mm:ss')) on $adp - $others other device(s) found.$newNote$vendNote"
+
+    if ($newCount -gt 0) {
+        try { Show-CapNotification 'NetSpeedTaskbar - New Device on Network' "$newCount new device(s) joined your network. Open Devices to review." 'Info' } catch { }
+    }
+    if ($script:dashCtx -and $script:dashCtx.ActivePage -eq 'Devices' -and $script:dashRefreshAct) { & $script:dashRefreshAct $true }
+}
+
+function Start-OuiDownload {
+    if ($script:ouiPs) { return }
+    try {
+        $script:lanScanStatus = 'Downloading IEEE vendor registry (~4 MB) from standards-oui.ieee.org...'
+        if ($script:dashCtx -and $script:dashCtx.ActivePage -eq 'Devices' -and $script:dashRefreshAct) { & $script:dashRefreshAct $true }
+        if (-not (Test-Path $configDir)) { New-Item -ItemType Directory -Path $configDir -Force | Out-Null }
+
+        $ps = [powershell]::Create()
+        [void]$ps.AddScript({
+            param($ouiPath)
+            $tmp = "$ouiPath.download.csv"
+            try {
+                [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12
+                $wc = New-Object System.Net.WebClient
+                $wc.Headers.Add('User-Agent', 'NetSpeedTaskbar/2.0 (+https://github.com/Kgaphola45/NetSpeed)')
+                $wc.DownloadFile('https://standards-oui.ieee.org/oui/oui.csv', $tmp)
+                $wc.Dispose()
+                $sb = New-Object System.Text.StringBuilder
+                $count = 0
+                foreach ($r in (Import-Csv -Path $tmp)) {
+                    $a = ([string]$r.Assignment).Trim().ToUpper()
+                    $o = (([string]$r.'Organization Name').Trim()) -replace '\s+', ' '
+                    if ($a.Length -eq 6 -and $o) { [void]$sb.Append($a).Append("`t").Append($o).Append("`n"); $count++ }
+                }
+                if ($count -lt 1000) { throw "Unexpected registry format ($count entries)" }
+                [System.IO.File]::WriteAllText($ouiPath, $sb.ToString(), (New-Object System.Text.UTF8Encoding($false)))
+                return "OK:$count"
+            } catch {
+                return "ERR:$($_.Exception.Message)"
+            } finally {
+                Remove-Item -Path $tmp -Force -ErrorAction SilentlyContinue
+            }
+        }).AddArgument([string]$script:ouiPath)
+
+        $script:ouiPs    = $ps
+        $script:ouiAsync = $ps.BeginInvoke()
+        $t = New-Object System.Windows.Threading.DispatcherTimer
+        $t.Interval = [TimeSpan]::FromMilliseconds(400)
+        $script:ouiTimer = $t
+        $t.Add_Tick({
+            if (-not ($script:ouiAsync -and $script:ouiAsync.IsCompleted)) { return }
+            if ($script:ouiTimer) { $script:ouiTimer.Stop(); $script:ouiTimer = $null }
+            $msg = ''
+            try { $msg = [string](@($script:ouiPs.EndInvoke($script:ouiAsync)) | Select-Object -Last 1) } catch { $msg = "ERR:$($_.Exception.Message)" }
+            finally { if ($script:ouiPs) { try { $script:ouiPs.Dispose() } catch { }; $script:ouiPs = $null; $script:ouiAsync = $null } }
+            if ($msg -like 'OK:*') {
+                $script:lanScanStatus = "Vendor registry saved ($($msg.Substring(3)) manufacturers). Refreshing device list..."
+                Start-LanDeviceScan $false
+            } else {
+                $script:lanScanStatus = "Vendor registry download failed: $($msg -replace '^ERR:', '')"
+                if ($script:dashCtx -and $script:dashCtx.ActivePage -eq 'Devices' -and $script:dashRefreshAct) { & $script:dashRefreshAct $true }
+            }
+        })
+        $t.Start()
+    } catch {
+        $script:lanScanStatus = "Vendor registry download failed: $($_.Exception.Message)"
+        if ($script:ouiPs) { try { $script:ouiPs.Dispose() } catch { }; $script:ouiPs = $null }
+    }
+}
+
+function Stop-LanDeviceWork {
+    foreach ($tn in @('lanScanTimer', 'ouiTimer')) {
+        $tv = Get-Variable -Scope Script -Name $tn -ValueOnly -ErrorAction SilentlyContinue
+        if ($tv) { try { $tv.Stop() } catch { }; Set-Variable -Scope Script -Name $tn -Value $null }
+    }
+    foreach ($pn in @('lanScanPs', 'ouiPs')) {
+        $pv = Get-Variable -Scope Script -Name $pn -ValueOnly -ErrorAction SilentlyContinue
+        if ($pv) { try { $pv.Stop() } catch { }; try { $pv.Dispose() } catch { }; Set-Variable -Scope Script -Name $pn -Value $null }
+    }
+}
+
 function Start-UnifiedDiagnostics {
     param(
         [string]$TestType = 'Full',
@@ -5717,7 +6080,7 @@ function Show-UnifiedDashboardWindow {
         [string]$DiagTarget = ''
     )
 
-    $validPages = @('Overview','Diagnostics','Traffic','Connections','Adapters','Events','Alerts','Settings','About')
+    $validPages = @('Overview','Diagnostics','Traffic','Connections','Adapters','Devices','Events','Alerts','Settings','About')
     $targetPage = if ($Page -in $validPages) { $Page } elseif ($script:Config.LastDashboardPage -in $validPages) { $script:Config.LastDashboardPage } else { 'Overview' }
 
     # Single-instance window management: focus existing window and navigate in-place
@@ -5868,6 +6231,7 @@ function Show-UnifiedDashboardWindow {
                         <Button Name="NavTraffic"      Content="Traffic Analytics" Style="{StaticResource NavBtn}"/>
                         <Button Name="NavConnections"  Content="Connections"       Style="{StaticResource NavBtn}"/>
                         <Button Name="NavAdapters"     Content="Wi-Fi &amp; Adapters" Style="{StaticResource NavBtn}"/>
+                        <Button Name="NavDevices"      Content="Devices on Network" Style="{StaticResource NavBtn}"/>
                         <Button Name="NavEvents"       Content="Event History"     Style="{StaticResource NavBtn}"/>
                         <Rectangle Height="1" Fill="{DynamicResource BdSubtle}" Margin="14,6"/>
                         <Button Name="NavAlerts"       Content="Alerts"            Style="{StaticResource NavBtn}"/>
@@ -6131,6 +6495,57 @@ function Show-UnifiedDashboardWindow {
                     </StackPanel>
                 </ScrollViewer>
 
+                <!-- 5b. DEVICES ON NETWORK PAGE -->
+                <Grid Name="PageDevices" Visibility="Collapsed">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+                    <Border Grid.Row="0" Style="{StaticResource CardBorder}" Margin="0,0,0,10">
+                        <StackPanel>
+                            <Grid>
+                                <StackPanel Orientation="Horizontal">
+                                    <Button Name="BtnDevRefresh" Content="Refresh"      Style="{StaticResource AccentBtn}" Margin="0,0,6,0" ToolTip="Read the Windows neighbor (ARP) table - passive, no network traffic"/>
+                                    <Button Name="BtnDevSweep"   Content="Scan Subnet"  Style="{StaticResource FluentBtn}" Margin="0,0,12,0" ToolTip="Ping every address on your local subnet (max 254) so idle devices appear"/>
+                                    <TextBox Name="TxtDevSearch" Style="{StaticResource InputBox}" Width="190" ToolTip="Filter by name, IP, MAC, or vendor"/>
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                    <TextBlock Name="DevCountLbl" Text="0 devices" FontSize="11" Foreground="{DynamicResource FgMuted}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                    <Button Name="BtnDevVendor" Content="Download Vendor List" Style="{StaticResource FluentBtn}" Margin="0,0,6,0" ToolTip="Download the official IEEE manufacturer registry (~4 MB) once and store it locally"/>
+                                    <Button Name="BtnDevExport" Content="Export CSV" Style="{StaticResource FluentBtn}"/>
+                                </StackPanel>
+                            </Grid>
+                            <TextBlock Name="DevStatusLbl" Text="" FontSize="10.5" Foreground="{DynamicResource FgSecondary}" Margin="0,8,0,0" TextWrapping="Wrap"/>
+                            <TextBlock Text="Devices are read from the Windows neighbor table for the active adapter. Devices that have not communicated recently may be missing until you run Scan Subnet. Right-click a device to copy its details." FontSize="10" Foreground="{DynamicResource FgMuted}" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                        </StackPanel>
+                    </Border>
+                    <Border Grid.Row="1" Style="{StaticResource CardBorder}" Padding="8">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                            </Grid.RowDefinitions>
+                            <Grid Grid.Row="0" Margin="9,0,9,6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="2*"/>
+                                    <ColumnDefinition Width="120"/>
+                                    <ColumnDefinition Width="140"/>
+                                    <ColumnDefinition Width="2*"/>
+                                    <ColumnDefinition Width="80"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="DEVICE"       FontSize="9.5" FontWeight="SemiBold" Foreground="{DynamicResource FgMuted}"/>
+                                <TextBlock Grid.Column="1" Text="IP ADDRESS"   FontSize="9.5" FontWeight="SemiBold" Foreground="{DynamicResource FgMuted}"/>
+                                <TextBlock Grid.Column="2" Text="MAC ADDRESS"  FontSize="9.5" FontWeight="SemiBold" Foreground="{DynamicResource FgMuted}"/>
+                                <TextBlock Grid.Column="3" Text="VENDOR"       FontSize="9.5" FontWeight="SemiBold" Foreground="{DynamicResource FgMuted}"/>
+                                <TextBlock Grid.Column="4" Text="STATE"        FontSize="9.5" FontWeight="SemiBold" Foreground="{DynamicResource FgMuted}" HorizontalAlignment="Right"/>
+                            </Grid>
+                            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                                <StackPanel Name="DevListPanel"/>
+                            </ScrollViewer>
+                        </Grid>
+                    </Border>
+                </Grid>
+
                 <!-- 6. EVENT HISTORY PAGE -->
                 <Grid Name="PageEvents" Visibility="Collapsed">
                     <Grid.RowDefinitions>
@@ -6364,6 +6779,7 @@ function Show-UnifiedDashboardWindow {
             Traffic     = $uWin.FindName('NavTraffic')
             Connections = $uWin.FindName('NavConnections')
             Adapters    = $uWin.FindName('NavAdapters')
+            Devices     = $uWin.FindName('NavDevices')
             Events      = $uWin.FindName('NavEvents')
             Alerts      = $uWin.FindName('NavAlerts')
             Settings    = $uWin.FindName('NavSettings')
@@ -6375,6 +6791,7 @@ function Show-UnifiedDashboardWindow {
             Traffic     = $uWin.FindName('PageTraffic')
             Connections = $uWin.FindName('PageConnections')
             Adapters    = $uWin.FindName('PageAdapters')
+            Devices     = $uWin.FindName('PageDevices')
             Events      = $uWin.FindName('PageEvents')
             Alerts      = $uWin.FindName('PageAlerts')
             Settings    = $uWin.FindName('PageSettings')
@@ -6416,6 +6833,9 @@ function Show-UnifiedDashboardWindow {
         TxtConnSearch    = $uWin.FindName('TxtConnSearch'); ConnCountLbl = $uWin.FindName('ConnCountLbl'); ConnListPanel = $uWin.FindName('ConnListPanel')
         # Adapters
         AdpActivePanel   = $uWin.FindName('AdpActivePanel'); AdpListPanel = $uWin.FindName('AdpListPanel'); BtnAdpPubIp = $uWin.FindName('BtnAdpPubIp')
+        # Devices
+        TxtDevSearch     = $uWin.FindName('TxtDevSearch'); DevCountLbl = $uWin.FindName('DevCountLbl'); DevStatusLbl = $uWin.FindName('DevStatusLbl')
+        DevListPanel     = $uWin.FindName('DevListPanel'); BtnDevVendor = $uWin.FindName('BtnDevVendor')
         # Events
         BtnEvAll         = $uWin.FindName('BtnEvAll'); BtnEvErr = $uWin.FindName('BtnEvErr'); BtnEvWarn = $uWin.FindName('BtnEvWarn'); BtnEvInfo = $uWin.FindName('BtnEvInfo')
         EvListPanel      = $uWin.FindName('EvListPanel')
@@ -6712,6 +7132,82 @@ function Show-UnifiedDashboardWindow {
                 $t2 = New-Object System.Windows.Controls.TextBlock; $t2.Text = "$($ni.OperationalStatus)  |  $($ni.NetworkInterfaceType)"; $t2.Foreground = $(if ($ni.OperationalStatus -eq 'Up') { $bMint } else { $fgSub }); $t2.FontSize = 11; $t2.HorizontalAlignment = 'Right'
                 $g.Children.Add($t1)|Out-Null; $g.Children.Add($t2)|Out-Null; $bd.Child = $g; $ctx.AdpListPanel.Children.Add($bd) | Out-Null
             }
+        } elseif ($pg -eq 'Devices' -and $forceStatic) {
+            $ctx.DevStatusLbl.Text = $script:lanScanStatus
+            $ctx.BtnDevVendor.Content = if ($script:ouiPs) { 'Downloading...' } elseif (Test-Path $script:ouiPath) { 'Update Vendor List' } else { 'Download Vendor List' }
+            $ctx.DevListPanel.Children.Clear()
+            $flt  = if ($ctx.TxtDevSearch.Text) { $ctx.TxtDevSearch.Text.Trim().ToLower() } else { '' }
+            $rows = @($script:lanDevices)
+            if ($flt) {
+                $rows = @($rows | Where-Object {
+                    ("$($_.Name) $($_.Ipv4) $($_.Ipv6) $($_.Mac) $($_.Vendor)").ToLower().Contains($flt)
+                })
+            }
+            $total = @($script:lanDevices).Count
+            $ctx.DevCountLbl.Text = if ($flt) { "$($rows.Count) of $total device(s)" } else { "$total device(s)" }
+            if ($rows.Count -eq 0) {
+                $tb = New-Object System.Windows.Controls.TextBlock
+                $tb.Text = if ($script:lanScanPs) { 'Scanning...' } elseif ($total -eq 0) { 'No devices listed yet. Click Refresh, or Scan Subnet to discover idle devices.' } else { 'No devices match your filter.' }
+                $tb.Foreground = $fgSub; $tb.Margin = New-Object System.Windows.Thickness(8,16,8,8)
+                $ctx.DevListPanel.Children.Add($tb) | Out-Null
+            } else {
+                foreach ($dv in $rows) {
+                    $bd = New-Object System.Windows.Controls.Border; $bd.Background = $rowBg; $bd.CornerRadius = New-Object System.Windows.CornerRadius(4); $bd.Padding = New-Object System.Windows.Thickness(9,6,9,6); $bd.Margin = New-Object System.Windows.Thickness(0,2,0,2)
+                    $g = New-Object System.Windows.Controls.Grid
+                    foreach ($cw in @(@(2,'Star'), @(120,'Pixel'), @(140,'Pixel'), @(2,'Star'), @(80,'Pixel'))) {
+                        $cd = New-Object System.Windows.Controls.ColumnDefinition
+                        $cd.Width = New-Object System.Windows.GridLength([double]$cw[0], [System.Windows.GridUnitType]$cw[1])
+                        $g.ColumnDefinitions.Add($cd)
+                    }
+
+                    # Device name + badges
+                    $sp = New-Object System.Windows.Controls.StackPanel; $sp.Orientation = 'Horizontal'
+                    $tN = New-Object System.Windows.Controls.TextBlock
+                    $tN.Text = if ($dv.Name) { $dv.Name } elseif ($dv.Role -eq 'Router') { 'Router / Gateway' } else { 'Unknown device' }
+                    $tN.Foreground = $fgMain; $tN.FontSize = 11.5; $tN.FontWeight = [System.Windows.FontWeights]::SemiBold; $tN.TextTrimming = 'CharacterEllipsis'; $tN.VerticalAlignment = 'Center'
+                    $sp.Children.Add($tN) | Out-Null
+                    $badges = @()
+                    if ($dv.Role -eq 'ThisPC') { $badges += ,@('THIS PC', $bMint) }
+                    if ($dv.Role -eq 'Router') { $badges += ,@('ROUTER', $bAmber) }
+                    if ($dv.IsNew)             { $badges += ,@('NEW', $bRed) }
+                    if ($dv.IsRandom -and $dv.Role -ne 'ThisPC') { $badges += ,@('PRIVATE MAC', $fgSub) }
+                    foreach ($bg in $badges) {
+                        $bb = New-Object System.Windows.Controls.Border; $bb.BorderBrush = $bg[1]; $bb.BorderThickness = New-Object System.Windows.Thickness(1); $bb.CornerRadius = New-Object System.Windows.CornerRadius(3); $bb.Padding = New-Object System.Windows.Thickness(4,0,4,0); $bb.Margin = New-Object System.Windows.Thickness(6,0,0,0); $bb.VerticalAlignment = 'Center'
+                        $bt = New-Object System.Windows.Controls.TextBlock; $bt.Text = $bg[0]; $bt.FontSize = 8.5; $bt.FontWeight = [System.Windows.FontWeights]::SemiBold; $bt.Foreground = $bg[1]
+                        $bb.Child = $bt; $sp.Children.Add($bb) | Out-Null
+                    }
+
+                    $ipTxt = if ($dv.Ipv4) { $dv.Ipv4 } elseif ($dv.Ipv6) { ($dv.Ipv6 -split ',')[0].Trim() } else { '--' }
+                    $tI = New-Object System.Windows.Controls.TextBlock; $tI.Text = $ipTxt; $tI.Foreground = $fgSub; $tI.FontSize = 10.5; $tI.TextTrimming = 'CharacterEllipsis'; $tI.VerticalAlignment = 'Center'
+                    if ($dv.Ipv6) { $tI.ToolTip = "IPv6: $($dv.Ipv6)" }
+                    $tM = New-Object System.Windows.Controls.TextBlock; $tM.Text = if ($dv.Mac) { $dv.Mac } else { '--' }; $tM.Foreground = $fgSub; $tM.FontSize = 10.5; $tM.FontFamily = New-Object System.Windows.Media.FontFamily('Consolas'); $tM.VerticalAlignment = 'Center'
+                    $tV = New-Object System.Windows.Controls.TextBlock; $tV.Text = if ($dv.Vendor) { $dv.Vendor } else { '--' }; $tV.Foreground = $fgSub; $tV.FontSize = 10.5; $tV.TextTrimming = 'CharacterEllipsis'; $tV.VerticalAlignment = 'Center'; $tV.ToolTip = $tV.Text
+                    $tS = New-Object System.Windows.Controls.TextBlock; $tS.Text = $dv.State; $tS.FontSize = 10.5; $tS.HorizontalAlignment = 'Right'; $tS.VerticalAlignment = 'Center'
+                    $tS.Foreground = if ($dv.State -in @('Reachable','Self')) { $bMint } elseif ($dv.State -in @('Delay','Probe')) { $bAmber } else { $fgSub }
+
+                    [System.Windows.Controls.Grid]::SetColumn($sp,0); [System.Windows.Controls.Grid]::SetColumn($tI,1); [System.Windows.Controls.Grid]::SetColumn($tM,2); [System.Windows.Controls.Grid]::SetColumn($tV,3); [System.Windows.Controls.Grid]::SetColumn($tS,4)
+                    $g.Children.Add($sp)|Out-Null; $g.Children.Add($tI)|Out-Null; $g.Children.Add($tM)|Out-Null; $g.Children.Add($tV)|Out-Null; $g.Children.Add($tS)|Out-Null
+                    $bd.Child = $g
+                    $seen = if ($dv.FirstSeen) { "`nFirst seen: $($dv.FirstSeen)" } else { '' }
+                    $bd.ToolTip = "$($tN.Text)`nIP: $ipTxt`nMAC: $($dv.Mac)`nVendor: $($tV.Text)$seen"
+
+                    # Right-click: copy details / mark as known
+                    $cm = New-Object System.Windows.Controls.ContextMenu
+                    foreach ($ci in @(@('Copy IP Address', $ipTxt), @('Copy MAC Address', $dv.Mac), @('Copy Device Name', $tN.Text), @('Copy All Details', "$($tN.Text)`t$ipTxt`t$($dv.Mac)`t$($tV.Text)"))) {
+                        $mi = New-Object System.Windows.Controls.MenuItem; $mi.Header = $ci[0]; $mi.Tag = [string]$ci[1]
+                        $mi.Add_Click($script:devCopyHandler)
+                        $cm.Items.Add($mi) | Out-Null
+                    }
+                    if ($dv.IsNew) {
+                        $cm.Items.Add((New-Object System.Windows.Controls.Separator)) | Out-Null
+                        $mk = New-Object System.Windows.Controls.MenuItem; $mk.Header = 'Mark as Known Device'; $mk.Tag = [string]$dv.Mac
+                        $mk.Add_Click($script:devMarkKnownHandler)
+                        $cm.Items.Add($mk) | Out-Null
+                    }
+                    $bd.ContextMenu = $cm
+                    $ctx.DevListPanel.Children.Add($bd) | Out-Null
+                }
+            }
         } elseif ($pg -eq 'Events' -and ($forceStatic -or ($script:tickCounter % 3 -eq 0))) {
             $ctx.EvListPanel.Children.Clear()
             $evts = @($script:networkEventLog)
@@ -6745,6 +7241,7 @@ function Show-UnifiedDashboardWindow {
             Traffic     = 'Daily and monthly bandwidth consumption, per-app usage, and data cap progress'
             Connections = 'Live active TCP connections with remote endpoints and process ownership'
             Adapters    = 'Network adapters, Wi-Fi signal strength, band, channel, IPv4, gateway, and DNS'
+            Devices     = 'Devices on your local network from the Windows neighbor table - IP, MAC, and vendor'
             Events      = 'Timestamped log of disconnections, outages, adapter changes, and alerts'
             Alerts      = 'Configure latency, packet loss, speed, outage, and data cap alert thresholds'
             Settings    = 'Appearance, taskbar widget behaviour, multi-monitor docking, and startup'
@@ -6752,7 +7249,7 @@ function Show-UnifiedDashboardWindow {
         }
         $titles = @{
             Overview = 'Overview'; Diagnostics = 'Diagnostics'; Traffic = 'Traffic Analytics'
-            Connections = 'Connections'; Adapters = 'Wi-Fi & Adapters'; Events = 'Event History'
+            Connections = 'Connections'; Adapters = 'Wi-Fi & Adapters'; Devices = 'Devices on Network'; Events = 'Event History'
             Alerts = 'Alerts'; Settings = 'Settings'; About = 'About NetSpeedTaskbar'
         }
         $ctx.HdrPageTitle.Text    = $titles[$pgName]
@@ -6770,12 +7267,13 @@ function Show-UnifiedDashboardWindow {
         }
 
         if ($pgName -eq 'Connections') { Start-TcpConnectionsSnapshot }
+        if ($pgName -eq 'Devices' -and [DateTime]::Now.Subtract($script:lanLastScan).TotalSeconds -gt 60) { Start-LanDeviceScan $false }
         if ($pgName -in 'Alerts','Settings') { & $script:dashPopulateFormsAct }
         & $script:dashRefreshAct $true
     }
 
     # Wire Sidebar Navigation Buttons
-    foreach ($nk in @('Overview','Diagnostics','Traffic','Connections','Adapters','Events','Alerts','Settings','About')) {
+    foreach ($nk in @('Overview','Diagnostics','Traffic','Connections','Adapters','Devices','Events','Alerts','Settings','About')) {
         $btn = $script:dashCtx.NavMap[$nk]
         $btn.Tag = $nk
         $btn.Add_Click({
@@ -6864,6 +7362,40 @@ function Show-UnifiedDashboardWindow {
             }
         })
         $tPub.Start()
+    })
+
+    # Devices on Network buttons
+    $script:devCopyHandler = [System.Windows.RoutedEventHandler]{
+        param($s, $e)
+        if ($s.Tag -and $s.Tag -ne '--') { try { [System.Windows.Clipboard]::SetText([string]$s.Tag) } catch { } }
+    }
+    $script:devMarkKnownHandler = [System.Windows.RoutedEventHandler]{
+        param($s, $e)
+        $mac = [string]$s.Tag
+        if ($mac -and $script:knownDevices.ContainsKey($mac)) {
+            $script:knownDevices[$mac].New = $false
+            Save-KnownDevices
+            foreach ($dv in $script:lanDevices) { if ($dv.Mac -eq $mac) { $dv.IsNew = $false } }
+            if ($script:dashRefreshAct) { & $script:dashRefreshAct $true }
+        }
+    }
+    $uWin.FindName('BtnDevRefresh').Add_Click({ Start-LanDeviceScan $false })
+    $uWin.FindName('BtnDevSweep').Add_Click({ Start-LanDeviceScan $true })
+    $script:dashCtx.BtnDevVendor.Add_Click({ Start-OuiDownload })
+    $script:dashCtx.TxtDevSearch.Add_TextChanged({ if ($script:dashRefreshAct) { & $script:dashRefreshAct $true } })
+    $uWin.FindName('BtnDevExport').Add_Click({
+        try {
+            $dlg = New-Object System.Windows.Forms.SaveFileDialog
+            $dlg.Title    = 'Export Devices on Network'
+            $dlg.Filter   = 'CSV Files (*.csv)|*.csv|All Files (*.*)|*.*'
+            $dlg.FileName = "NetSpeed_Devices_$([DateTime]::Now.ToString('yyyy-MM-dd_HHmm')).csv"
+            if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+                @($script:lanDevices) | Select-Object Name, Ipv4, Ipv6, Mac, Vendor, State, Role, IsNew, IsRandom, FirstSeen |
+                    Export-Csv -Path $dlg.FileName -NoTypeInformation -Encoding UTF8 -Force
+                $script:lanScanStatus = "Exported $(@($script:lanDevices).Count) device(s) to $($dlg.FileName)"
+                if ($script:dashRefreshAct) { & $script:dashRefreshAct $true }
+            }
+        } catch { }
     })
 
     # Events buttons
@@ -7230,6 +7762,10 @@ $toolFlushDns = New-Object System.Windows.Controls.MenuItem
 $toolFlushDns.Header = 'Flush DNS Cache'
 $toolFlushDns.Add_Click({ Invoke-FlushDnsCache })
 
+$toolDevices = New-Object System.Windows.Controls.MenuItem
+$toolDevices.Header = 'Devices on My Network...'
+$toolDevices.Add_Click({ Show-UnifiedDashboardWindow -Page 'Devices' })
+
 $toolNcpa = New-Object System.Windows.Controls.MenuItem
 $toolNcpa.Header = 'Open Network Connections'
 $toolNcpa.Add_Click({ try { Start-Process ncpa.cpl } catch { } })
@@ -7255,6 +7791,7 @@ $toolPs.Header = 'Open PowerShell'
 $toolPs.Add_Click({ try { Start-Process powershell.exe } catch { } })
 
 $catTools.Items.Add($toolFlushDns) | Out-Null
+$catTools.Items.Add($toolDevices)  | Out-Null
 $catTools.Items.Add((New-Object System.Windows.Controls.Separator)) | Out-Null
 $catTools.Items.Add($toolNcpa)     | Out-Null
 $catTools.Items.Add($toolNetSet)   | Out-Null
@@ -7556,6 +8093,7 @@ function Invoke-IpcCommand([string]$cmd) {
         '--flush-dns'             { Invoke-FlushDnsCache }
         '--check-health'          { Start-HealthMonitorSample $true }
         '--snap'                  { Snap-ToPrimaryTaskbar }
+        '--devices'               { Show-UnifiedDashboardWindow -Page 'Devices' }
     }
 }
 
@@ -7685,6 +8223,7 @@ $win.Add_Closed({
             try { [Microsoft.Win32.SystemEvents]::remove_PowerModeChanged($script:powerModeHandler) } catch { }
             $script:powerModeHandler = $null
         }
+        Stop-LanDeviceWork
         if ($script:hwndSource -and $script:wndProcHook) {
             try { $script:hwndSource.RemoveHook($script:wndProcHook) } catch { }
         }
