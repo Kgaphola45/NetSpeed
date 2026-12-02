@@ -3866,6 +3866,383 @@ $menuHealth.Items.Add($menuHealthDnsHost) | Out-Null
 
 $menu.Items.Add($menuHealth) | Out-Null
 
+# ------------------------------------------------------------------------------
+# Smart Alerts Configuration Window & Right-Click Submenu
+# ------------------------------------------------------------------------------
+function Show-SmartAlertsWindow {
+    if ($script:smartAlertWindow -and $script:smartAlertWindow.IsLoaded) {
+        try {
+            $script:smartAlertWindow.Activate() | Out-Null
+            if ($script:smartAlertLogRefreshAction) { & $script:smartAlertLogRefreshAction }
+            return
+        } catch {
+            $script:smartAlertWindow = $null
+        }
+    }
+
+    $alertXaml = @"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="NetSpeedTaskbar - Smart Alerts"
+        Width="490" Height="525"
+        MinWidth="440" MinHeight="460"
+        WindowStartupLocation="CenterScreen"
+        Background="#181818"
+        Foreground="#F2F2F2"
+        FontFamily="Segoe UI Variable Text, Segoe UI"
+        SnapsToDevicePixels="True">
+    <Window.Resources>
+        <Style x:Key="DarkBtn" TargetType="Button">
+            <Setter Property="Background" Value="#252525"/>
+            <Setter Property="Foreground" Value="#F2F2F2"/>
+            <Setter Property="BorderBrush" Value="#2EFFFFFF"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="12,6"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border Name="Bd" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="6" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#343434"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="AccentBtn" TargetType="Button" BasedOn="{StaticResource DarkBtn}">
+            <Setter Property="Background" Value="#2B4C7E"/>
+            <Setter Property="BorderBrush" Value="#60CDFF"/>
+        </Style>
+        <Style x:Key="NumBox" TargetType="TextBox">
+            <Setter Property="Background" Value="#141414"/>
+            <Setter Property="Foreground" Value="#FFFFFF"/>
+            <Setter Property="CaretBrush" Value="#FFFFFF"/>
+            <Setter Property="BorderBrush" Value="#33FFFFFF"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="6,3"/>
+            <Setter Property="Width" Value="64"/>
+            <Setter Property="HorizontalContentAlignment" Value="Right"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+    </Window.Resources>
+
+    <Grid Margin="18,16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- Header -->
+        <StackPanel Grid.Row="0" Margin="0,0,0,12">
+            <TextBlock Text="Smart Alerts" FontSize="18" FontWeight="SemiBold" Foreground="#FFFFFF"/>
+            <TextBlock Text="Trigger Windows notifications when network conditions cross your thresholds." FontSize="11" Foreground="#8FA3B8" Margin="0,2,0,0"/>
+        </StackPanel>
+
+        <!-- Rule Cards -->
+        <StackPanel Grid.Row="1" Margin="0,0,0,10">
+            <!-- Rule 1: High Ping -->
+            <Border Background="#222222" BorderBrush="#20FFFFFF" BorderThickness="1" CornerRadius="7" Padding="11,8" Margin="0,0,0,6">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="38"/>
+                    </Grid.ColumnDefinitions>
+                    <CheckBox Name="ChkAlertPing" Grid.Column="0" Content="Ping exceeds" Foreground="#F2F2F2" FontSize="12" VerticalAlignment="Center"/>
+                    <TextBox  Name="TxtAlertPing" Grid.Column="1" Style="{StaticResource NumBox}" Text="150"/>
+                    <TextBlock Grid.Column="2" Text=" ms" FontSize="11.5" Foreground="#8FA3B8" VerticalAlignment="Center" Margin="4,0,0,0"/>
+                </Grid>
+            </Border>
+
+            <!-- Rule 2: Packet Loss -->
+            <Border Background="#222222" BorderBrush="#20FFFFFF" BorderThickness="1" CornerRadius="7" Padding="11,8" Margin="0,0,0,6">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="38"/>
+                    </Grid.ColumnDefinitions>
+                    <CheckBox Name="ChkAlertLoss" Grid.Column="0" Content="Packet loss exceeds" Foreground="#F2F2F2" FontSize="12" VerticalAlignment="Center"/>
+                    <TextBox  Name="TxtAlertLoss" Grid.Column="1" Style="{StaticResource NumBox}" Text="5"/>
+                    <TextBlock Grid.Column="2" Text=" %" FontSize="11.5" Foreground="#8FA3B8" VerticalAlignment="Center" Margin="4,0,0,0"/>
+                </Grid>
+            </Border>
+
+            <!-- Rule 3: Low Download Speed -->
+            <Border Background="#222222" BorderBrush="#20FFFFFF" BorderThickness="1" CornerRadius="7" Padding="11,8" Margin="0,0,0,6">
+                <StackPanel>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="38"/>
+                        </Grid.ColumnDefinitions>
+                        <CheckBox Name="ChkAlertSpeed" Grid.Column="0" Content="Download speed drops below" Foreground="#F2F2F2" FontSize="12" VerticalAlignment="Center"/>
+                        <TextBox  Name="TxtAlertSpeed" Grid.Column="1" Style="{StaticResource NumBox}" Text="1.0"/>
+                        <TextBlock Grid.Column="2" Text=" Mbps" FontSize="11.5" Foreground="#8FA3B8" VerticalAlignment="Center" Margin="4,0,0,0"/>
+                    </Grid>
+                    <CheckBox Name="ChkAlertSpeedActive" Content="Only while actively downloading (&gt; 50 KB/s) to avoid idle alerts" Foreground="#8FA3B8" FontSize="10.5" Margin="22,6,0,0"/>
+                </StackPanel>
+            </Border>
+
+            <!-- Rule 4: Disconnect Duration -->
+            <Border Background="#222222" BorderBrush="#20FFFFFF" BorderThickness="1" CornerRadius="7" Padding="11,8" Margin="0,0,0,6">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="38"/>
+                    </Grid.ColumnDefinitions>
+                    <CheckBox Name="ChkAlertDisc" Grid.Column="0" Content="Internet disconnects for" Foreground="#F2F2F2" FontSize="12" VerticalAlignment="Center"/>
+                    <TextBox  Name="TxtAlertDisc" Grid.Column="1" Style="{StaticResource NumBox}" Text="30"/>
+                    <TextBlock Grid.Column="2" Text=" sec" FontSize="11.5" Foreground="#8FA3B8" VerticalAlignment="Center" Margin="4,0,0,0"/>
+                </Grid>
+            </Border>
+
+            <!-- Cooldown Setting -->
+            <Grid Margin="2,2,2,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="38"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock Grid.Column="0" Text="Cooldown between repeated alerts (per rule):" FontSize="11" Foreground="#8FA3B8" VerticalAlignment="Center"/>
+                <TextBox   Name="TxtAlertCooldown" Grid.Column="1" Style="{StaticResource NumBox}" Text="60"/>
+                <TextBlock Grid.Column="2" Text=" sec" FontSize="11" Foreground="#8FA3B8" VerticalAlignment="Center" Margin="4,0,0,0"/>
+            </Grid>
+        </StackPanel>
+
+        <!-- Recent Alerts Header -->
+        <Grid Grid.Row="2" Margin="0,2,0,4">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <TextBlock Text="Recent Triggered Alerts (Session)" FontSize="11" FontWeight="SemiBold" Foreground="#8FA3B8" VerticalAlignment="Center"/>
+            <Button Name="BtnClearAlertLog" Grid.Column="1" Content="Clear Log" Style="{StaticResource DarkBtn}" Padding="8,2" FontSize="10.5"/>
+        </Grid>
+
+        <!-- Alert Log List -->
+        <Border Grid.Row="3" Background="#1E1E1E" BorderBrush="#20FFFFFF" BorderThickness="1" CornerRadius="7" Padding="6">
+            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                <StackPanel Name="AlertLogPanel"/>
+            </ScrollViewer>
+        </Border>
+
+        <!-- Footer Buttons -->
+        <Grid Grid.Row="4" Margin="0,12,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <Button Name="BtnTestAlert" Grid.Column="0" Content="Test Notification" Style="{StaticResource DarkBtn}" HorizontalAlignment="Left"/>
+            <StackPanel Grid.Column="1" Orientation="Horizontal">
+                <Button Name="BtnSaveAlerts"  Content="Save"  Style="{StaticResource AccentBtn}" Padding="18,6" Margin="0,0,8,0"/>
+                <Button Name="BtnCloseAlerts" Content="Close" Style="{StaticResource DarkBtn}"   Padding="14,6"/>
+            </StackPanel>
+        </Grid>
+    </Grid>
+</Window>
+"@
+
+    $aReader = [System.Xml.XmlReader]::Create([System.IO.StringReader]::new($alertXaml))
+    $aWin = [System.Windows.Markup.XamlReader]::Load($aReader)
+    $script:smartAlertWindow = $aWin
+
+    $chkPing        = $aWin.FindName('ChkAlertPing')
+    $txtPing        = $aWin.FindName('TxtAlertPing')
+    $chkLoss        = $aWin.FindName('ChkAlertLoss')
+    $txtLoss        = $aWin.FindName('TxtAlertLoss')
+    $chkSpeed       = $aWin.FindName('ChkAlertSpeed')
+    $txtSpeed       = $aWin.FindName('TxtAlertSpeed')
+    $chkSpeedActive = $aWin.FindName('ChkAlertSpeedActive')
+    $chkDisc        = $aWin.FindName('ChkAlertDisc')
+    $txtDisc        = $aWin.FindName('TxtAlertDisc')
+    $txtCooldown    = $aWin.FindName('TxtAlertCooldown')
+    $alertLogPanel  = $aWin.FindName('AlertLogPanel')
+    $btnClearLog    = $aWin.FindName('BtnClearAlertLog')
+    $btnTestAlert   = $aWin.FindName('BtnTestAlert')
+    $btnSaveAlerts  = $aWin.FindName('BtnSaveAlerts')
+    $btnCloseAlerts = $aWin.FindName('BtnCloseAlerts')
+
+    # Populate current config values
+    $chkPing.IsChecked        = [bool]$script:Config.AlertPingEnabled
+    $txtPing.Text             = [string]$script:Config.AlertPingThresholdMs
+    $chkLoss.IsChecked        = [bool]$script:Config.AlertLossEnabled
+    $txtLoss.Text             = [string]$script:Config.AlertLossThresholdPct
+    $chkSpeed.IsChecked       = [bool]$script:Config.AlertLowSpeedEnabled
+    $txtSpeed.Text            = [string]$script:Config.AlertLowSpeedThresholdMbps
+    $chkSpeedActive.IsChecked = [bool]$script:Config.AlertLowSpeedActiveOnly
+    $chkDisc.IsChecked        = [bool]$script:Config.AlertDisconnectEnabled
+    $txtDisc.Text             = [string]$script:Config.AlertDisconnectSeconds
+    $txtCooldown.Text         = [string]$script:Config.AlertCooldownSeconds
+
+    $renderAlertLog = {
+        $alertLogPanel.Children.Clear()
+        if ($script:smartAlertLog.Count -eq 0) {
+            $tb = New-Object System.Windows.Controls.TextBlock
+            $tb.Text = 'No Smart Alerts triggered in this session yet.'
+            $tb.Foreground = $brushConverter.ConvertFromString('#6C7F94')
+            $tb.FontSize = 11
+            $tb.Margin = New-Object System.Windows.Thickness(6, 12, 6, 6)
+            $alertLogPanel.Children.Add($tb) | Out-Null
+            return
+        }
+        foreach ($entry in $script:smartAlertLog) {
+            $row = New-Object System.Windows.Controls.TextBlock
+            $row.Text = "[$($entry.Time)] $($entry.Rule): $($entry.Message)"
+            $row.FontSize = 10.5
+            $row.TextWrapping = [System.Windows.TextWrapping]::Wrap
+            $row.Margin = New-Object System.Windows.Thickness(4, 2, 4, 2)
+            $row.Foreground = if ($entry.Level -eq 'Error') {
+                $brushConverter.ConvertFromString('#FF6B7A')
+            } elseif ($entry.Level -eq 'Info') {
+                $brushConverter.ConvertFromString('#38E1B0')
+            } else {
+                $brushConverter.ConvertFromString('#FFA447')
+            }
+            $alertLogPanel.Children.Add($row) | Out-Null
+        }
+    }
+    $script:smartAlertLogRefreshAction = $renderAlertLog
+    & $renderAlertLog
+
+    $btnClearLog.Add_Click({
+        $script:smartAlertLog.Clear()
+        & $renderAlertLog
+    })
+
+    $btnTestAlert.Add_Click({
+        $script:smartAlertState.LastFired.Remove('TestAlert')
+        [void](Invoke-SmartAlertFire 'TestAlert' 'Smart Alert Test' 'Notifications are working! Your configured alert rules will appear here.' 'Info')
+    })
+
+    $btnSaveAlerts.Add_Click({
+        $pVal = 0; $lVal = 0.0; $sVal = 0.0; $dVal = 0; $cVal = 0
+        if (-not [int]::TryParse($txtPing.Text.Trim(), [ref]$pVal) -or $pVal -lt 10) {
+            [System.Windows.MessageBox]::Show("Ping threshold must be an integer >= 10 ms.", "NetSpeedTaskbar", [System.Windows.MessageBoxButton]::OK, [System.Windows.MessageBoxImage]::Warning) | Out-Null; return
+        }
+        if (-not [double]::TryParse($txtLoss.Text.Trim(), [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$lVal) -or $lVal -le 0 -or $lVal -gt 100) {
+            [System.Windows.MessageBox]::Show("Packet loss threshold must be between 0.1 and 100%.", "NetSpeedTaskbar", [System.Windows.MessageBoxButton]::OK, [System.Windows.MessageBoxImage]::Warning) | Out-Null; return
+        }
+        if (-not [double]::TryParse($txtSpeed.Text.Trim(), [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$sVal) -or $sVal -le 0) {
+            [System.Windows.MessageBox]::Show("Download speed threshold must be > 0 Mbps.", "NetSpeedTaskbar", [System.Windows.MessageBoxButton]::OK, [System.Windows.MessageBoxImage]::Warning) | Out-Null; return
+        }
+        if (-not [int]::TryParse($txtDisc.Text.Trim(), [ref]$dVal) -or $dVal -lt 5) {
+            [System.Windows.MessageBox]::Show("Disconnect duration must be an integer >= 5 seconds.", "NetSpeedTaskbar", [System.Windows.MessageBoxButton]::OK, [System.Windows.MessageBoxImage]::Warning) | Out-Null; return
+        }
+        if (-not [int]::TryParse($txtCooldown.Text.Trim(), [ref]$cVal) -or $cVal -lt 10) {
+            [System.Windows.MessageBox]::Show("Cooldown must be an integer >= 10 seconds.", "NetSpeedTaskbar", [System.Windows.MessageBoxButton]::OK, [System.Windows.MessageBoxImage]::Warning) | Out-Null; return
+        }
+
+        $script:Config.AlertPingEnabled           = [bool]$chkPing.IsChecked
+        $script:Config.AlertPingThresholdMs       = $pVal
+        $script:Config.AlertLossEnabled           = [bool]$chkLoss.IsChecked
+        $script:Config.AlertLossThresholdPct      = $lVal
+        $script:Config.AlertLowSpeedEnabled       = [bool]$chkSpeed.IsChecked
+        $script:Config.AlertLowSpeedThresholdMbps = $sVal
+        $script:Config.AlertLowSpeedActiveOnly    = [bool]$chkSpeedActive.IsChecked
+        $script:Config.AlertDisconnectEnabled     = [bool]$chkDisc.IsChecked
+        $script:Config.AlertDisconnectSeconds     = $dVal
+        $script:Config.AlertCooldownSeconds       = $cVal
+        Save-Config
+        if ($script:updateSmartAlertsMenuAction) { & $script:updateSmartAlertsMenuAction }
+        $aWin.Close()
+    })
+
+    $btnCloseAlerts.Add_Click({ $aWin.Close() })
+    $aWin.Add_Closed({
+        $script:smartAlertWindow = $null
+        $script:smartAlertLogRefreshAction = $null
+    })
+    $aWin.Show()
+}
+
+# Smart Alerts Submenu
+$menuSmartAlerts = New-Object System.Windows.Controls.MenuItem
+$menuSmartAlerts.Header = 'Smart Alerts'
+
+$itemConfigAlerts = New-Object System.Windows.Controls.MenuItem
+$itemConfigAlerts.Header = 'Configure Smart Alerts...'
+$itemConfigAlerts.Add_Click({ Show-SmartAlertsWindow })
+
+$itemAlertPingToggle = New-Object System.Windows.Controls.MenuItem
+$itemAlertPingToggle.IsCheckable = $true
+$itemAlertPingToggle.Add_Click({
+    $script:Config.AlertPingEnabled = $itemAlertPingToggle.IsChecked
+    Save-Config
+})
+
+$itemAlertLossToggle = New-Object System.Windows.Controls.MenuItem
+$itemAlertLossToggle.IsCheckable = $true
+$itemAlertLossToggle.Add_Click({
+    $script:Config.AlertLossEnabled = $itemAlertLossToggle.IsChecked
+    Save-Config
+})
+
+$itemAlertSpeedToggle = New-Object System.Windows.Controls.MenuItem
+$itemAlertSpeedToggle.IsCheckable = $true
+$itemAlertSpeedToggle.Add_Click({
+    $script:Config.AlertLowSpeedEnabled = $itemAlertSpeedToggle.IsChecked
+    Save-Config
+})
+
+$itemAlertDiscToggle = New-Object System.Windows.Controls.MenuItem
+$itemAlertDiscToggle.IsCheckable = $true
+$itemAlertDiscToggle.Add_Click({
+    $script:Config.AlertDisconnectEnabled = $itemAlertDiscToggle.IsChecked
+    Save-Config
+})
+
+$itemAlertTest = New-Object System.Windows.Controls.MenuItem
+$itemAlertTest.Header = 'Send Test Notification'
+$itemAlertTest.Add_Click({
+    $script:smartAlertState.LastFired.Remove('TestAlert')
+    [void](Invoke-SmartAlertFire 'TestAlert' 'Smart Alert Test' 'Notifications are working! Enable rules in Smart Alerts.' 'Info')
+})
+
+function Update-SmartAlertsMenuUI {
+    $itemAlertPingToggle.Header    = "High Ping (> $($script:Config.AlertPingThresholdMs) ms)"
+    $itemAlertPingToggle.IsChecked = [bool]$script:Config.AlertPingEnabled
+
+    $itemAlertLossToggle.Header    = ("Packet Loss (> {0:0.#}%)" -f $script:Config.AlertLossThresholdPct)
+    $itemAlertLossToggle.IsChecked = [bool]$script:Config.AlertLossEnabled
+
+    $itemAlertSpeedToggle.Header    = ("Low Download Speed (< {0:0.##} Mbps)" -f $script:Config.AlertLowSpeedThresholdMbps)
+    $itemAlertSpeedToggle.IsChecked = [bool]$script:Config.AlertLowSpeedEnabled
+
+    $itemAlertDiscToggle.Header    = "Internet Disconnected (>= $($script:Config.AlertDisconnectSeconds)s)"
+    $itemAlertDiscToggle.IsChecked = [bool]$script:Config.AlertDisconnectEnabled
+}
+$script:updateSmartAlertsMenuAction = { Update-SmartAlertsMenuUI }
+Update-SmartAlertsMenuUI
+
+$menuSmartAlerts.Add_SubmenuOpened({ Update-SmartAlertsMenuUI })
+
+$menuSmartAlerts.Items.Add($itemConfigAlerts) | Out-Null
+$menuSmartAlerts.Items.Add((New-Object System.Windows.Controls.Separator)) | Out-Null
+$menuSmartAlerts.Items.Add($itemAlertPingToggle) | Out-Null
+$menuSmartAlerts.Items.Add($itemAlertLossToggle) | Out-Null
+$menuSmartAlerts.Items.Add($itemAlertSpeedToggle) | Out-Null
+$menuSmartAlerts.Items.Add($itemAlertDiscToggle) | Out-Null
+$menuSmartAlerts.Items.Add((New-Object System.Windows.Controls.Separator)) | Out-Null
+$menuSmartAlerts.Items.Add($itemAlertTest) | Out-Null
+
+$menu.Items.Add($menuSmartAlerts) | Out-Null
+
 # Top Consumers Submenu (Which app is using bandwidth)
 $menuTopConsumers = New-Object System.Windows.Controls.MenuItem
 $menuTopConsumers.Header = 'Top Consumers (last 10s)'
@@ -5138,6 +5515,9 @@ $win.Add_Closed({
         if ($script:appHistoryWindow -and $script:appHistoryWindow.IsLoaded) {
             try { $script:appHistoryWindow.Close() } catch { }
         }
+        if ($script:smartAlertWindow -and $script:smartAlertWindow.IsLoaded) {
+            try { $script:smartAlertWindow.Close() } catch { }
+        }
         if ($script:topConsumerPs) {
             $script:topConsumerPs.Dispose()
             $script:topConsumerPs = $null
@@ -5419,16 +5799,21 @@ $script:capNotifyTimer = $null
 
 function Show-CapNotification([string]$title, [string]$msg, [string]$icon = 'Warning') {
     try {
-        if ($null -eq $script:capNotifyIcon) {
-            $script:capNotifyIcon = New-Object System.Windows.Forms.NotifyIcon
-            $script:capNotifyIcon.Icon = [System.Drawing.SystemIcons]::Warning
-        }
         $tipIcon = if ($icon -eq 'Error') {
             [System.Windows.Forms.ToolTipIcon]::Error
         } elseif ($icon -eq 'Info') {
             [System.Windows.Forms.ToolTipIcon]::Info
         } else {
             [System.Windows.Forms.ToolTipIcon]::Warning
+        }
+        # Reuse persistent System Tray Icon when visible to avoid duplicate tray icons
+        if ($script:trayIcon -and $script:trayIcon.Visible) {
+            $script:trayIcon.ShowBalloonTip(7000, $title, $msg, $tipIcon)
+            return
+        }
+        if ($null -eq $script:capNotifyIcon) {
+            $script:capNotifyIcon = New-Object System.Windows.Forms.NotifyIcon
+            $script:capNotifyIcon.Icon = [System.Drawing.SystemIcons]::Warning
         }
         $script:capNotifyIcon.Visible = $true
         $script:capNotifyIcon.ShowBalloonTip(7000, $title, $msg, $tipIcon)
@@ -6012,6 +6397,9 @@ $timer.Add_Tick({
         $hasActiveNet = ($activeIfaces.Count -gt 0)
         $qScore = Compute-ConnectionQualityScore -hasActiveAdapter $hasActiveNet
         $script:currentQuality = $qScore
+
+        # Evaluate user-defined Smart Alert rules (Ping, Packet Loss, Low Speed, Disconnect)
+        Evaluate-SmartAlerts -elapsedSec $elapsedSec -downBytesPerSec $dRx -hasActiveAdapter $hasActiveNet -qualityObj $qScore
         if ($tipQualityBadge -and $tipQualityText) {
             $midDot = [char]0x00B7
             $tipQualityText.Text = "$($qScore.Score) $midDot $($qScore.Label)"

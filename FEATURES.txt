@@ -121,6 +121,17 @@ instead of simply showing "Offline":
 - Full Right-Click Controls:
   Inspect live per-layer results, trigger "Check Now", toggle the monitor or
   alerts on/off, and customize the Internet Probe Target and DNS Test Hostname.
+- Smart Alerts (User-Defined Conditions):
+  Configure custom Windows notification alerts via Right-Click -> Smart Alerts
+  -> Configure Smart Alerts... (or quick 1-click toggles in the submenu):
+  * Ping exceeds threshold (default: > 150 ms, debounced over 3 seconds).
+  * Packet loss exceeds threshold (default: > 5%, after >= 5 rolling samples).
+  * Download speed drops below threshold (default: < 1 Mbps for 5 seconds, with
+    an "Only while actively downloading (> 50 KB/s)" guard to prevent idle spam).
+  * Internet disconnects for N seconds (default: >= 30s, reports exact failing
+    layer and notifies when connection is restored).
+  * Per-rule cooldown (default: 60s), Test Notification button, and a session
+    Recent Triggered Alerts log inside the Smart Alerts window.
 
 
 --------------------------------------------------------------------------------

@@ -38,6 +38,13 @@ A high-performance, seamless network speed monitor built specifically for Window
       - Independently monitors **Gateway connectivity** (local router), **Internet connectivity** (raw IP ping with `1.1.1.1` / `8.8.8.8` failover, bypassing DNS), and **DNS resolution** (live cache-bypassing Win32 `DnsQuery` against `dns.msftncsi.com`, `cloudflare.com`, `google.com`, or a custom hostname).
       - **Exact Failure Diagnosis**: Displays the exact failing layer (e.g., `DNS Resolution Failed`, `No Internet (ISP / Modem Down)`, `Gateway Unreachable (Router/Wi-Fi)`, `No Default Gateway (DHCP)`, or `No Adapter`) in the hover card, header badge, and context menu instead of simply showing "Offline".
       - **Visual & Optional Outage Alerts**: Shows a subtle taskbar status dot only when unhealthy, with an optional **Alert on Outage / Recovery** Windows notification toggle and an on-demand **Check Now** action.
+    - **Smart Alerts (User-Defined Conditions)**:
+      - Configure custom notification rules via **Right-Click -> Smart Alerts -> Configure Smart Alerts...** (or quick toggles in the submenu):
+        - **High Ping**: Ping exceeds a custom threshold (default: `> 150 ms` for 3 seconds).
+        - **Packet Loss**: Rolling packet loss exceeds a custom threshold (default: `> 5%`).
+        - **Low Download Speed**: Download speed drops below a custom threshold (default: `< 1 Mbps` for 5 seconds, with an optional active-download `> 50 KB/s` guard to prevent idle alerts).
+        - **Internet Disconnected**: Connection stays down for a custom duration (default: `>= 30s`), showing the exact failing layer and notifying on recovery.
+      - Includes configurable per-rule cooldowns (default: `60s`), a **Test Notification** button, and a session **Recent Triggered Alerts** log.
     - **Top Consumers (last 10s)**: Real-time "Top Talker" detection showing which apps are consuming bandwidth. Uses `Get-NetTCPConnection` + `Get-Process` and `\Process(*)\IO Data Bytes/sec` performance counters. Displays the top 3 processes (e.g. `Chrome.exe - 4.2 MB/s`). Click any process to jump into Windows Resource Monitor (`resmon.exe`) for in-depth per-connection diagnostics, or click **Refresh Now** to trigger an instant scan. 100% native, zero external tools.
     - **Per-App Usage History (Daily & Monthly Breakdowns)**:
       - Tracks cumulative **Download** and **Upload** consumption per application across **Today**, **This Month**, and a **31-day Daily Breakdown** archive (persisted in `%APPDATA%\NetSpeedTaskbar\app_usage.json`).
