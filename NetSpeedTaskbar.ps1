@@ -409,6 +409,238 @@ public static class Win32 {
             if (hClient != IntPtr.Zero) WlanCloseHandle(hClient, IntPtr.Zero);
         }
     }
+
+    // -------------------------------------------------------------------------
+    // Native Per-Process Network Socket + I/O Attribution (Zero Admin Required)
+    // Uses iphlpapi.dll (TCP/UDP v4+v6) + ntdll.dll NtQuerySystemInformation
+    // -------------------------------------------------------------------------
+    public class ProcNetSnap {
+        public int Pid { get; set; }
+        public string Name { get; set; }
+        public long ReadBytes { get; set; }
+        public long WriteBytes { get; set; }
+    }
+
+    [DllImport("ntdll.dll")]
+    private static extern int NtQuerySystemInformation(int SystemInformationClass, IntPtr SystemInformation, int SystemInformationLength, out int ReturnLength);
+
+    [DllImport("iphlpapi.dll", SetLastError = true)]
+    private static extern uint GetExtendedTcpTable(IntPtr pTcpTable, ref int pdwSize, bool bOrder, int ulAf, int TableClass, uint Reserved);
+
+    [DllImport("iphlpapi.dll", SetLastError = true)]
+    private static extern uint GetExtendedUdpTable(IntPtr pUdpTable, ref int pdwSize, bool bOrder, int ulAf, int TableClass, uint Reserved);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MIB_TCPROW_OWNER_PID {
+        public uint dwState;
+        public uint dwLocalAddr;
+        public uint dwLocalPort;
+        public uint dwRemoteAddr;
+        public uint dwRemotePort;
+        public uint dwOwningPid;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MIB_TCP6ROW_OWNER_PID {
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 16)]
+        public byte[] ucLocalAddr;
+        public uint dwLocalScopeId;
+        public uint dwLocalPort;
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 16)]
+        public byte[] ucRemoteAddr;
+        public uint dwRemoteScopeId;
+        public uint dwRemotePort;
+        public uint dwState;
+        public uint dwOwningPid;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MIB_UDPROW_OWNER_PID {
+        public uint dwLocalAddr;
+        public uint dwLocalPort;
+        public uint dwOwningPid;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MIB_UDP6ROW_OWNER_PID {
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 16)]
+        public byte[] ucLocalAddr;
+        public uint dwLocalScopeId;
+        public uint dwLocalPort;
+        public uint dwOwningPid;
+    }
+
+    private static bool IsLoopbackOrZeroV4(uint addr) {
+        return (addr & 0xFF) == 127 || addr == 0;
+    }
+
+    private static bool IsLoopbackOrZeroV6(byte[] addr) {
+        if (addr == null || addr.Length < 16) return true;
+        bool allZero = true;
+        for (int i = 0; i < 15; i++) {
+            if (addr[i] != 0) { allZero = false; break; }
+        }
+        return allZero && (addr[15] == 0 || addr[15] == 1);
+    }
+
+    private static bool IsLoopbackOnlyV6(byte[] addr) {
+        if (addr == null || addr.Length < 16) return false;
+        for (int i = 0; i < 15; i++) {
+            if (addr[i] != 0) return false;
+        }
+        return addr[15] == 1;
+    }
+
+    public static System.Collections.Generic.HashSet<int> GetActiveNetworkPids() {
+        var pids = new System.Collections.Generic.HashSet<int>();
+        // IPv4 TCP
+        int size = 0;
+        GetExtendedTcpTable(IntPtr.Zero, ref size, false, 2, 4, 0);
+        if (size > 0) {
+            IntPtr buf = Marshal.AllocHGlobal(size);
+            try {
+                if (GetExtendedTcpTable(buf, ref size, false, 2, 4, 0) == 0) {
+                    int count = Marshal.ReadInt32(buf, 0);
+                    int rowSize = Marshal.SizeOf(typeof(MIB_TCPROW_OWNER_PID));
+                    IntPtr ptr = new IntPtr(buf.ToInt64() + 4);
+                    for (int i = 0; i < count; i++) {
+                        var row = (MIB_TCPROW_OWNER_PID)Marshal.PtrToStructure(ptr, typeof(MIB_TCPROW_OWNER_PID));
+                        ptr = new IntPtr(ptr.ToInt64() + rowSize);
+                        if (row.dwState >= 3 && row.dwState <= 10 && !IsLoopbackOrZeroV4(row.dwRemoteAddr) && row.dwOwningPid > 4) {
+                            pids.Add((int)row.dwOwningPid);
+                        }
+                    }
+                }
+            } finally { Marshal.FreeHGlobal(buf); }
+        }
+        // IPv6 TCP
+        size = 0;
+        GetExtendedTcpTable(IntPtr.Zero, ref size, false, 23, 4, 0);
+        if (size > 0) {
+            IntPtr buf = Marshal.AllocHGlobal(size);
+            try {
+                if (GetExtendedTcpTable(buf, ref size, false, 23, 4, 0) == 0) {
+                    int count = Marshal.ReadInt32(buf, 0);
+                    int rowSize = Marshal.SizeOf(typeof(MIB_TCP6ROW_OWNER_PID));
+                    IntPtr ptr = new IntPtr(buf.ToInt64() + 4);
+                    for (int i = 0; i < count; i++) {
+                        var row = (MIB_TCP6ROW_OWNER_PID)Marshal.PtrToStructure(ptr, typeof(MIB_TCP6ROW_OWNER_PID));
+                        ptr = new IntPtr(ptr.ToInt64() + rowSize);
+                        if (row.dwState >= 3 && row.dwState <= 10 && !IsLoopbackOrZeroV6(row.ucRemoteAddr) && row.dwOwningPid > 4) {
+                            pids.Add((int)row.dwOwningPid);
+                        }
+                    }
+                }
+            } finally { Marshal.FreeHGlobal(buf); }
+        }
+        // IPv4 UDP (captures QUIC/HTTP3/WebRTC/gaming/VoIP)
+        size = 0;
+        GetExtendedUdpTable(IntPtr.Zero, ref size, false, 2, 1, 0);
+        if (size > 0) {
+            IntPtr buf = Marshal.AllocHGlobal(size);
+            try {
+                if (GetExtendedUdpTable(buf, ref size, false, 2, 1, 0) == 0) {
+                    int count = Marshal.ReadInt32(buf, 0);
+                    int rowSize = Marshal.SizeOf(typeof(MIB_UDPROW_OWNER_PID));
+                    IntPtr ptr = new IntPtr(buf.ToInt64() + 4);
+                    for (int i = 0; i < count; i++) {
+                        var row = (MIB_UDPROW_OWNER_PID)Marshal.PtrToStructure(ptr, typeof(MIB_UDPROW_OWNER_PID));
+                        ptr = new IntPtr(ptr.ToInt64() + rowSize);
+                        if ((row.dwLocalAddr & 0xFF) != 127 && row.dwOwningPid > 4) {
+                            pids.Add((int)row.dwOwningPid);
+                        }
+                    }
+                }
+            } finally { Marshal.FreeHGlobal(buf); }
+        }
+        // IPv6 UDP
+        size = 0;
+        GetExtendedUdpTable(IntPtr.Zero, ref size, false, 23, 1, 0);
+        if (size > 0) {
+            IntPtr buf = Marshal.AllocHGlobal(size);
+            try {
+                if (GetExtendedUdpTable(buf, ref size, false, 23, 1, 0) == 0) {
+                    int count = Marshal.ReadInt32(buf, 0);
+                    int rowSize = Marshal.SizeOf(typeof(MIB_UDP6ROW_OWNER_PID));
+                    IntPtr ptr = new IntPtr(buf.ToInt64() + 4);
+                    for (int i = 0; i < count; i++) {
+                        var row = (MIB_UDP6ROW_OWNER_PID)Marshal.PtrToStructure(ptr, typeof(MIB_UDP6ROW_OWNER_PID));
+                        ptr = new IntPtr(ptr.ToInt64() + rowSize);
+                        if (!IsLoopbackOnlyV6(row.ucLocalAddr) && row.dwOwningPid > 4) {
+                            pids.Add((int)row.dwOwningPid);
+                        }
+                    }
+                }
+            } finally { Marshal.FreeHGlobal(buf); }
+        }
+        return pids;
+    }
+
+    public static System.Collections.Generic.List<ProcNetSnap> SnapshotNetworkProcesses() {
+        var result = new System.Collections.Generic.List<ProcNetSnap>();
+        IntPtr buf = IntPtr.Zero;
+        try {
+            var activePids = GetActiveNetworkPids();
+            if (activePids.Count == 0) return result;
+
+            int bufSize = 512 * 1024;
+            int retLen;
+            int status;
+            while (true) {
+                buf = Marshal.AllocHGlobal(bufSize);
+                status = NtQuerySystemInformation(5, buf, bufSize, out retLen);
+                if (status == unchecked((int)0xC0000004)) {
+                    Marshal.FreeHGlobal(buf);
+                    buf = IntPtr.Zero;
+                    bufSize = Math.Max(bufSize * 2, retLen + 65536);
+                    continue;
+                }
+                break;
+            }
+            if (status != 0) return result;
+
+            bool is64 = IntPtr.Size == 8;
+            int offImgLen = 56;
+            int offImgBuf = is64 ? 64 : 60;
+            int offPid    = is64 ? 80 : 68;
+            int offRead   = is64 ? 232 : 160;
+            int offWrite  = is64 ? 240 : 168;
+
+            long offset = 0;
+            while (true) {
+                IntPtr pEntry = new IntPtr(buf.ToInt64() + offset);
+                int nextOffset = Marshal.ReadInt32(pEntry, 0);
+                int pid = is64 ? (int)Marshal.ReadInt64(pEntry, offPid) : Marshal.ReadInt32(pEntry, offPid);
+
+                if (pid > 4 && activePids.Contains(pid)) {
+                    short nameLen = Marshal.ReadInt16(pEntry, offImgLen);
+                    IntPtr nameBuf = Marshal.ReadIntPtr(pEntry, offImgBuf);
+                    string name = (nameLen > 0 && nameBuf != IntPtr.Zero) ? Marshal.PtrToStringUni(nameBuf, nameLen / 2) : ("PID_" + pid);
+                    long readBytes = Marshal.ReadInt64(pEntry, offRead);
+                    long writeBytes = Marshal.ReadInt64(pEntry, offWrite);
+
+                    result.Add(new ProcNetSnap {
+                        Pid        = pid,
+                        Name       = name,
+                        ReadBytes  = readBytes,
+                        WriteBytes = writeBytes
+                    });
+                }
+
+                if (nextOffset == 0) break;
+                offset += nextOffset;
+            }
+        } catch {
+            // Safely ignore transient query errors
+        } finally {
+            if (buf != IntPtr.Zero) Marshal.FreeHGlobal(buf);
+        }
+        return result;
+    }
+
+    public static System.Threading.Tasks.Task<System.Collections.Generic.List<ProcNetSnap>> SnapshotNetworkProcessesAsync() {
+        return System.Threading.Tasks.Task.Run(() => SnapshotNetworkProcesses());
+    }
 }
 "@
 if (-not ([System.Management.Automation.PSTypeName]'Win32').Type) {
@@ -499,6 +731,407 @@ $script:Config = Load-Config
 function Save-Config {
     try {
         $script:Config | ConvertTo-Json -Depth 3 | Set-Content $configFile -Force
+    } catch { }
+}
+
+# ------------------------------------------------------------------------------
+# 2b. Per-App Usage History Persistence & Attribution Engine
+# ------------------------------------------------------------------------------
+$appUsageFile = Join-Path $configDir 'app_usage.json'
+
+$script:FriendlyAppNames = @{
+    'msedge.exe'              = 'Microsoft Edge'
+    'chrome.exe'              = 'Google Chrome'
+    'firefox.exe'             = 'Mozilla Firefox'
+    'brave.exe'               = 'Brave Browser'
+    'opera.exe'               = 'Opera'
+    'vivaldi.exe'             = 'Vivaldi'
+    'samsunginternet.exe'     = 'Samsung Internet'
+    'svchost.exe'             = 'Windows Services'
+    'onedrive.exe'            = 'OneDrive'
+    'steam.exe'               = 'Steam'
+    'steamwebhelper.exe'      = 'Steam'
+    'discord.exe'             = 'Discord'
+    'spotify.exe'             = 'Spotify'
+    'teams.exe'               = 'Microsoft Teams'
+    'ms-teams.exe'            = 'Microsoft Teams'
+    'code.exe'                = 'VS Code'
+    'qbittorrent.exe'         = 'qBittorrent'
+    'utorrent.exe'            = 'uTorrent'
+    'epicgameslauncher.exe'   = 'Epic Games'
+    'whatsapp.exe'            = 'WhatsApp'
+    'telegram.exe'            = 'Telegram'
+    'slack.exe'               = 'Slack'
+    'zoom.exe'                = 'Zoom'
+    'dropbox.exe'             = 'Dropbox'
+    'googledrivefs.exe'       = 'Google Drive'
+    'phoneexperiencehost.exe' = 'Phone Link'
+    'outlook.exe'             = 'Outlook'
+    'olk.exe'                 = 'Outlook'
+    'node.exe'                = 'Node.js'
+    'python.exe'              = 'Python'
+    'powershell.exe'          = 'PowerShell'
+    'pwsh.exe'                = 'PowerShell'
+    'curl.exe'                = 'cURL'
+    'git.exe'                 = 'Git'
+    'git-remote-https.exe'    = 'Git'
+    'winget.exe'              = 'WinGet'
+    'searchhost.exe'          = 'Windows Search'
+    'widgets.exe'             = 'Windows Widgets'
+    '_system'                 = 'System / Other'
+}
+
+function Get-FriendlyAppName([string]$exeName) {
+    if ([string]::IsNullOrWhiteSpace($exeName)) { return 'System / Other' }
+    $k = $exeName.Trim().ToLower()
+    if ($script:FriendlyAppNames.ContainsKey($k)) {
+        return $script:FriendlyAppNames[$k]
+    }
+    $clean = $exeName.Trim()
+    if ($clean.Length -gt 1) {
+        return ($clean.Substring(0, 1).ToUpper() + $clean.Substring(1))
+    }
+    return $clean
+}
+
+function New-EmptyAppUsageStore {
+    return @{
+        DailyDate    = [DateTime]::Now.ToString('yyyy-MM-dd')
+        MonthlyMonth = [DateTime]::Now.ToString('yyyy-MM')
+        Daily        = @{}
+        Monthly      = @{}
+        DailyArchive = @{}
+    }
+}
+
+function Convert-PsObjToAppMap($psObj) {
+    $map = @{}
+    if ($null -eq $psObj) { return $map }
+    foreach ($p in $psObj.PSObject.Properties) {
+        $v = $p.Value
+        if ($null -ne $v) {
+            $exe = if ($v.Exe) { [string]$v.Exe } else { [string]$p.Name }
+            $name = if ($v.Name) { [string]$v.Name } else { Get-FriendlyAppName $exe }
+            $map[$p.Name.ToLower()] = @{
+                Name = $name
+                Exe  = $exe
+                Rx   = [long]$v.Rx
+                Tx   = [long]$v.Tx
+            }
+        }
+    }
+    return $map
+}
+
+function Load-AppUsage {
+    $store = New-EmptyAppUsageStore
+    if (Test-Path $appUsageFile) {
+        try {
+            $json = Get-Content $appUsageFile -Raw | ConvertFrom-Json
+            if ($json.DailyDate)    { $store.DailyDate    = [string]$json.DailyDate }
+            if ($json.MonthlyMonth) { $store.MonthlyMonth = [string]$json.MonthlyMonth }
+            if ($json.Daily)        { $store.Daily        = Convert-PsObjToAppMap $json.Daily }
+            if ($json.Monthly)      { $store.Monthly      = Convert-PsObjToAppMap $json.Monthly }
+            if ($json.DailyArchive) {
+                $arch = @{}
+                foreach ($dp in $json.DailyArchive.PSObject.Properties) {
+                    $dv = $dp.Value
+                    if ($null -ne $dv) {
+                        $arch[$dp.Name] = @{
+                            TotalRx = [long]$dv.TotalRx
+                            TotalTx = [long]$dv.TotalTx
+                            Apps    = Convert-PsObjToAppMap $dv.Apps
+                        }
+                    }
+                }
+                $store.DailyArchive = $arch
+            }
+        } catch { }
+    }
+    return $store
+}
+
+$script:AppUsage      = Load-AppUsage
+$script:appUsageDirty = $false
+
+function Archive-CurrentDailyAppUsage([string]$oldDate) {
+    if ([string]::IsNullOrWhiteSpace($oldDate)) { return }
+    if ($script:AppUsage.Daily.Count -eq 0) { return }
+    $totRx = 0L; $totTx = 0L
+    $topApps = @{}
+    $sorted = $script:AppUsage.Daily.GetEnumerator() |
+        Sort-Object { $_.Value.Rx + $_.Value.Tx } -Descending |
+        Select-Object -First 25
+    foreach ($kv in $sorted) {
+        $totRx += [long]$kv.Value.Rx
+        $totTx += [long]$kv.Value.Tx
+        $topApps[$kv.Key] = @{
+            Name = $kv.Value.Name
+            Exe  = $kv.Value.Exe
+            Rx   = [long]$kv.Value.Rx
+            Tx   = [long]$kv.Value.Tx
+        }
+    }
+    if (($totRx + $totTx) -gt 0) {
+        $script:AppUsage.DailyArchive[$oldDate] = @{
+            TotalRx = $totRx
+            TotalTx = $totTx
+            Apps    = $topApps
+        }
+    }
+    # Prune archive to last 31 days
+    $keys = @($script:AppUsage.DailyArchive.Keys | Sort-Object -Descending)
+    if ($keys.Count -gt 31) {
+        for ($i = 31; $i -lt $keys.Count; $i++) {
+            $script:AppUsage.DailyArchive.Remove($keys[$i])
+        }
+    }
+}
+
+function Ensure-AppUsageRollover {
+    $todayNow = [DateTime]::Now.ToString('yyyy-MM-dd')
+    $monthNow = [DateTime]::Now.ToString('yyyy-MM')
+    if ($script:AppUsage.DailyDate -ne $todayNow) {
+        Archive-CurrentDailyAppUsage $script:AppUsage.DailyDate
+        $script:AppUsage.DailyDate = $todayNow
+        $script:AppUsage.Daily     = @{}
+        $script:appUsageDirty      = $true
+    }
+    if ($script:AppUsage.MonthlyMonth -ne $monthNow) {
+        $script:AppUsage.MonthlyMonth = $monthNow
+        $script:AppUsage.Monthly      = @{}
+        $script:appUsageDirty         = $true
+    }
+}
+
+Ensure-AppUsageRollover
+
+function Save-AppUsage {
+    try {
+        Ensure-AppUsageRollover
+        $script:AppUsage | ConvertTo-Json -Depth 5 | Set-Content $appUsageFile -Force
+        $script:appUsageDirty = $false
+    } catch { }
+}
+
+function Add-AppUsageBytes([string]$exeKey, [string]$displayName, [string]$exeRaw, [long]$rxBytes, [long]$txBytes) {
+    if ($rxBytes -le 0 -and $txBytes -le 0) { return }
+    Ensure-AppUsageRollover
+
+    if (-not $script:AppUsage.Daily.ContainsKey($exeKey)) {
+        $script:AppUsage.Daily[$exeKey] = @{ Name = $displayName; Exe = $exeRaw; Rx = 0L; Tx = 0L }
+    }
+    $script:AppUsage.Daily[$exeKey].Rx += $rxBytes
+    $script:AppUsage.Daily[$exeKey].Tx += $txBytes
+
+    if (-not $script:AppUsage.Monthly.ContainsKey($exeKey)) {
+        $script:AppUsage.Monthly[$exeKey] = @{ Name = $displayName; Exe = $exeRaw; Rx = 0L; Tx = 0L }
+    }
+    $script:AppUsage.Monthly[$exeKey].Rx += $rxBytes
+    $script:AppUsage.Monthly[$exeKey].Tx += $txBytes
+
+    $script:appUsageDirty = $true
+}
+
+function Get-AppUsageSortedList([hashtable]$appMap, [string]$sortBy = 'Total') {
+    $list = @()
+    if (-not $appMap -or $appMap.Count -eq 0) { return $list }
+    $grandTotal = 0L
+    foreach ($kv in $appMap.GetEnumerator()) {
+        $grandTotal += ([long]$kv.Value.Rx + [long]$kv.Value.Tx)
+    }
+    foreach ($kv in $appMap.GetEnumerator()) {
+        $rx  = [long]$kv.Value.Rx
+        $tx  = [long]$kv.Value.Tx
+        $tot = $rx + $tx
+        if ($tot -le 0) { continue }
+        $pct = if ($grandTotal -gt 0) { ($tot / [double]$grandTotal) * 100.0 } else { 0.0 }
+        $list += [PSCustomObject]@{
+            Key   = $kv.Key
+            Name  = [string]$kv.Value.Name
+            Exe   = [string]$kv.Value.Exe
+            Rx    = $rx
+            Tx    = $tx
+            Total = $tot
+            Pct   = $pct
+        }
+    }
+    switch ($sortBy) {
+        'Download' { return @($list | Sort-Object Rx -Descending) }
+        'Upload'   { return @($list | Sort-Object Tx -Descending) }
+        default    { return @($list | Sort-Object Total -Descending) }
+    }
+}
+
+# Per-App Background Attribution State
+$script:appWindowRx      = 0L
+$script:appWindowTx      = 0L
+$script:prevProcIo       = @{}
+$script:procIoSeeded     = $false
+$script:appSnapTask      = $null
+$script:appSnapPendingRx = 0L
+$script:appSnapPendingTx = 0L
+$script:appHistoryWindow = $null
+$script:appHistoryRefreshAction = $null
+
+function Start-AppUsageSnapshot {
+    if ($null -ne $script:appSnapTask) { return }
+    if ($script:procIoSeeded -and $script:appWindowRx -le 0 -and $script:appWindowTx -le 0) { return }
+
+    $script:appSnapPendingRx = $script:appWindowRx
+    $script:appSnapPendingTx = $script:appWindowTx
+    $script:appWindowRx      = 0L
+    $script:appWindowTx      = 0L
+
+    try {
+        $script:appSnapTask = [Win32]::SnapshotNetworkProcessesAsync()
+    } catch {
+        $script:appSnapTask = $null
+    }
+}
+
+function Check-AppUsageSnapshot {
+    if ($null -eq $script:appSnapTask -or -not $script:appSnapTask.IsCompleted) { return }
+
+    $wRx = $script:appSnapPendingRx
+    $wTx = $script:appSnapPendingTx
+    $script:appSnapPendingRx = 0L
+    $script:appSnapPendingTx = 0L
+
+    $snaps = $null
+    try {
+        if (-not $script:appSnapTask.IsFaulted -and -not $script:appSnapTask.IsCanceled) {
+            $snaps = $script:appSnapTask.Result
+        }
+    } catch { }
+    finally {
+        $script:appSnapTask = $null
+    }
+
+    if ($null -eq $snaps) { return }
+
+    $newProcIo = @{}
+    $appDeltas = @{}
+
+    foreach ($s in $snaps) {
+        $pidKey = [int]$s.Pid
+        $rawName = [string]$s.Name
+        $exeLower = $rawName.ToLower()
+        $newProcIo[$pidKey] = @{
+            Name       = $exeLower
+            ReadBytes  = [long]$s.ReadBytes
+            WriteBytes = [long]$s.WriteBytes
+        }
+
+        if ($script:procIoSeeded -and $script:prevProcIo.ContainsKey($pidKey)) {
+            $prev = $script:prevProcIo[$pidKey]
+            if ($prev.Name -eq $exeLower) {
+                $dRead  = [Math]::Max(0L, ([long]$s.ReadBytes - [long]$prev.ReadBytes))
+                $dWrite = [Math]::Max(0L, ([long]$s.WriteBytes - [long]$prev.WriteBytes))
+                if ($dRead -gt 0 -or $dWrite -gt 0) {
+                    $friendly = Get-FriendlyAppName $rawName
+                    # Group helper processes that map to the same friendly app (e.g. steamwebhelper + steam -> steam.exe)
+                    $groupKey = $friendly.ToLower()
+                    if (-not $appDeltas.ContainsKey($groupKey)) {
+                        $appDeltas[$groupKey] = @{
+                            Key    = $groupKey
+                            Name   = $friendly
+                            Exe    = $rawName
+                            dRead  = 0L
+                            dWrite = 0L
+                        }
+                    }
+                    $appDeltas[$groupKey].dRead  += $dRead
+                    $appDeltas[$groupKey].dWrite += $dWrite
+                }
+            }
+        }
+    }
+
+    $script:prevProcIo = $newProcIo
+
+    if (-not $script:procIoSeeded) {
+        $script:procIoSeeded = $true
+        return
+    }
+
+    if ($wRx -le 0 -and $wTx -le 0) { return }
+
+    if ($appDeltas.Count -eq 0) {
+        Add-AppUsageBytes '_system' 'System / Other' 'System' $wRx $wTx
+        return
+    }
+
+    $sumRead  = 0.0
+    $sumWrite = 0.0
+    $sumBoth  = 0.0
+    foreach ($a in $appDeltas.Values) {
+        $sumRead  += [double]$a.dRead
+        $sumWrite += [double]$a.dWrite
+        $sumBoth  += [double]($a.dRead + $a.dWrite)
+    }
+
+    $allocRx = 0L
+    $allocTx = 0L
+    foreach ($a in $appDeltas.Values) {
+        $rxShare = 0L
+        if ($wRx -gt 0) {
+            if ($sumRead -gt 0) {
+                $rxShare = [long][Math]::Round($wRx * ([double]$a.dRead / $sumRead))
+            } elseif ($sumBoth -gt 0) {
+                $rxShare = [long][Math]::Round($wRx * ([double]($a.dRead + $a.dWrite) / $sumBoth))
+            }
+        }
+        $txShare = 0L
+        if ($wTx -gt 0) {
+            if ($sumWrite -gt 0) {
+                $txShare = [long][Math]::Round($wTx * ([double]$a.dWrite / $sumWrite))
+            } elseif ($sumBoth -gt 0) {
+                $txShare = [long][Math]::Round($wTx * ([double]($a.dRead + $a.dWrite) / $sumBoth))
+            }
+        }
+        if ($rxShare -gt 0 -or $txShare -gt 0) {
+            Add-AppUsageBytes $a.Key $a.Name $a.Exe $rxShare $txShare
+            $allocRx += $rxShare
+            $allocTx += $txShare
+        }
+    }
+
+    # Reconcile any small rounding remainder to the top active app in this window
+    $remRx = [Math]::Max(0L, $wRx - $allocRx)
+    $remTx = [Math]::Max(0L, $wTx - $allocTx)
+    if ($remRx -gt 0 -or $remTx -gt 0) {
+        $topApp = $appDeltas.Values | Sort-Object { $_.dRead + $_.dWrite } -Descending | Select-Object -First 1
+        if ($topApp) {
+            Add-AppUsageBytes $topApp.Key $topApp.Name $topApp.Exe $remRx $remTx
+        }
+    }
+}
+
+function Export-AppUsageCsv([string]$period = 'Monthly') {
+    try {
+        Ensure-AppUsageRollover
+        $dlg = New-Object System.Windows.Forms.SaveFileDialog
+        $dlg.Title  = "Export Per-App Network Usage ($period)"
+        $dlg.Filter = "CSV Files (*.csv)|*.csv|All Files (*.*)|*.*"
+        $stamp = if ($period -eq 'Daily') { $script:AppUsage.DailyDate } else { $script:AppUsage.MonthlyMonth }
+        $dlg.FileName = "NetSpeed_AppUsage_${period}_${stamp}.csv"
+
+        if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+            $map = if ($period -eq 'Daily') { $script:AppUsage.Daily } else { $script:AppUsage.Monthly }
+            $rows = Get-AppUsageSortedList $map 'Total'
+            $csvLines = New-Object 'System.Collections.Generic.List[string]'
+            $csvLines.Add("Period,DateOrMonth,Application,Executable,DownloadBytes,UploadBytes,TotalBytes,Download,Upload,Total,SharePercent")
+            foreach ($r in $rows) {
+                $safeName = '"' + ($r.Name -replace '"', '""') + '"'
+                $safeExe  = '"' + ($r.Exe  -replace '"', '""') + '"'
+                $csvLines.Add(("{0},{1},{2},{3},{4},{5},{6},{7},{8},{9},{10:0.0}%" -f `
+                    $period, $stamp, $safeName, $safeExe, $r.Rx, $r.Tx, $r.Total, `
+                    (Format-DataSize $r.Rx), (Format-DataSize $r.Tx), (Format-DataSize $r.Total), $r.Pct))
+            }
+            $csvLines | Set-Content -Path $dlg.FileName -Encoding UTF8 -Force
+            [System.Windows.MessageBox]::Show("Exported $($rows.Count) applications to:`n$($dlg.FileName)", "NetSpeedTaskbar - Export Complete", [System.Windows.MessageBoxButton]::OK, [System.Windows.MessageBoxImage]::Information) | Out-Null
+        }
     } catch { }
 }
 
