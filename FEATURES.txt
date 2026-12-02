@@ -50,6 +50,11 @@ bandwidth consumers, latency monitoring, and data cap alerts.
   * Hooks WM_DISPLAYCHANGE, WM_DPICHANGED, and DisplaySettingsChanged to
     auto-reposition cleanly whenever screen resolution, monitor layout, or DPI
     scaling changes.
+  * Smart Auto-Dock Next to System Tray (Appearance & Layout -> Auto-Dock Next
+    to System Tray): monitors Shell_TrayWnd, Shell_SecondaryTrayWnd, and
+    TrayNotifyWnd bounds plus Windows 11 TaskbarAl (Center vs Left alignment),
+    automatically nudging the widget left/right as system tray icons expand or
+    contract or when layout/text size changes.
   * Dynamic Snap to Taskbar submenu refreshes connected monitors on open.
 - Auto-Hide in Fullscreen / Games:
   * Automatically detects exclusive Direct3D fullscreen games, borderless

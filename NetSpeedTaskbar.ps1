@@ -2134,7 +2134,7 @@ function Set-FontSizePreset([string]$preset) {
         $win.Width  = $p.StackedW
         $win.Height = $p.StackedH
     }
-    if ($script:Config.AutoDockToTray) { Update-SmartAutoDock $true }
+    if ($script:Config.AutoDockToTray -and (Get-Command Update-SmartAutoDock -ErrorAction SilentlyContinue)) { Update-SmartAutoDock $true }
 }
 
 function Set-LayoutMode {
@@ -2155,7 +2155,7 @@ function Set-LayoutMode {
         $win.Height = $p.StackedH
         $script:Config.Layout = 'Stacked'
     }
-    if ($script:Config.AutoDockToTray) { Update-SmartAutoDock $true }
+    if ($script:Config.AutoDockToTray -and (Get-Command Update-SmartAutoDock -ErrorAction SilentlyContinue)) { Update-SmartAutoDock $true }
 }
 
 function Set-WidgetOpacity([double]$val) {
