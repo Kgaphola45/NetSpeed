@@ -806,6 +806,9 @@ $defaultConfig = @{
     ClickThrough       = $false            # WS_EX_TRANSPARENT click-through mode (auto-enables tray icon)
     ShowTrayIcon       = $false            # Show persistent System Tray icon (right-click opens same menu)
     ShowTaskbarWidget  = $true             # Show floating taskbar widget (can hide for tray-only mode)
+    ShowMiniDashboard  = $false            # Show optional Floating Mini Dashboard window
+    MiniDashLeft       = $null             # Saved X position of Floating Mini Dashboard
+    MiniDashTop        = $null             # Saved Y position of Floating Mini Dashboard
     Theme              = 'Auto'            # Auto, Fluent, FluentLight, BluePurple, White, Cyber
     Layout             = 'Stacked'         # Stacked (2 rows), Inline (1 row)
     IntervalMs         = 1000              # 500, 1000, 2000
@@ -884,6 +887,7 @@ function Load-Config {
             if ($null -ne $cfg.ClickThrough)       { $cfg.ClickThrough       = [bool]$cfg.ClickThrough }       else { $cfg.ClickThrough       = $false }
             if ($null -ne $cfg.ShowTrayIcon)       { $cfg.ShowTrayIcon       = [bool]$cfg.ShowTrayIcon }       else { $cfg.ShowTrayIcon       = $false }
             if ($null -ne $cfg.ShowTaskbarWidget)  { $cfg.ShowTaskbarWidget  = [bool]$cfg.ShowTaskbarWidget }  else { $cfg.ShowTaskbarWidget  = $true }
+            if ($null -ne $cfg.ShowMiniDashboard)  { $cfg.ShowMiniDashboard  = [bool]$cfg.ShowMiniDashboard }  else { $cfg.ShowMiniDashboard  = $false }
             # Safety guard: never allow both taskbar widget hidden AND tray icon hidden, or click-through without tray icon
             if ($cfg.ClickThrough -and -not $cfg.ShowTrayIcon) { $cfg.ShowTrayIcon = $true }
             if (-not $cfg.ShowTaskbarWidget -and -not $cfg.ShowTrayIcon) { $cfg.ShowTaskbarWidget = $true }
@@ -2347,6 +2351,12 @@ function Invoke-ClickAction([string]$action) {
         'AppUsage' {
             try { Show-AppUsageHistoryWindow 'Monthly' } catch { }
         }
+        'Analytics' {
+            try { Show-AdvancedAnalyticsWindow 'Bandwidth' } catch { }
+        }
+        'MiniDash' {
+            try { Set-MiniDashboardVisible (-not [bool]$script:Config.ShowMiniDashboard) $true } catch { }
+        }
         'NetworkSettings' {
             try { Start-Process 'ms-settings:network' } catch { }
         }
@@ -3003,11 +3013,54 @@ function Invoke-SmartAlertFire([string]$ruleKey, [string]$title, [string]$messag
         $script:smartAlertLog.RemoveAt($script:smartAlertLog.Count - 1)
     }
     Show-CapNotification "NetSpeedTaskbar - $title" $message $icon
+    Add-NetworkEvent $icon $title $message
     if ($script:smartAlertLogRefreshAction) {
         try { & $script:smartAlertLogRefreshAction } catch { }
     }
     return $true
 }
+
+# ------------------------------------------------------------------------------
+# 8e. Rolling Telemetry History (180 samples) & Network Event Logger
+# ------------------------------------------------------------------------------
+$script:analyticsHistory   = New-Object 'System.Collections.Generic.List[PSCustomObject]'
+$script:networkEventLog    = New-Object 'System.Collections.Generic.List[PSCustomObject]'
+$script:lastLoggedAdapter  = ''
+$script:lastLoggedHealth   = ''
+$script:miniDashWindow     = $null
+$script:miniDashUpdateAct  = $null
+$script:analyticsWindow    = $null
+$script:analyticsRefreshAct = $null
+
+function Add-NetworkEvent([string]$level, [string]$category, [string]$message) {
+    $evt = [PSCustomObject]@{
+        Time     = [DateTime]::Now
+        TimeStr  = [DateTime]::Now.ToString('HH:mm:ss')
+        Level    = if ($level) { $level } else { 'Info' } # Info, Warning, Error
+        Category = $category
+        Message  = $message
+    }
+    $script:networkEventLog.Insert(0, $evt)
+    while ($script:networkEventLog.Count -gt 120) {
+        $script:networkEventLog.RemoveAt($script:networkEventLog.Count - 1)
+    }
+}
+
+function Record-AnalyticsSample([double]$downBps, [double]$upBps, [int]$latencyMs, [double]$lossPct, [int]$qualityScore) {
+    $script:analyticsHistory.Add([PSCustomObject]@{
+        Time         = [DateTime]::Now
+        DownBps      = $downBps
+        UpBps        = $upBps
+        LatencyMs    = $latencyMs
+        LossPct      = $lossPct
+        QualityScore = $qualityScore
+    })
+    while ($script:analyticsHistory.Count -gt 180) {
+        $script:analyticsHistory.RemoveAt(0)
+    }
+}
+
+Add-NetworkEvent 'Info' 'Startup' 'NetSpeedTaskbar started and began monitoring.'
 
 function Evaluate-SmartAlerts {
     param(
@@ -3436,6 +3489,8 @@ $menuActions.Header = 'Click Shortcuts'
 
 $actionOptions = @(
     @{ Id = 'TaskMgr';         Name = 'Task Manager (Performance)' },
+    @{ Id = 'Analytics';       Name = 'Advanced Analytics Window' },
+    @{ Id = 'MiniDash';        Name = 'Toggle Floating Mini Dashboard' },
     @{ Id = 'AppUsage';        Name = 'Per-App Data Usage History' },
     @{ Id = 'NetworkSettings'; Name = 'Windows Network Settings' },
     @{ Id = 'Connections';     Name = 'Network Connections (ncpa.cpl)' },
@@ -4242,6 +4297,829 @@ $menuSmartAlerts.Items.Add((New-Object System.Windows.Controls.Separator)) | Out
 $menuSmartAlerts.Items.Add($itemAlertTest) | Out-Null
 
 $menu.Items.Add($menuSmartAlerts) | Out-Null
+
+# ------------------------------------------------------------------------------
+# 9c. Floating Mini Dashboard (Compact Always-On Window for Hidden Taskbars)
+# ------------------------------------------------------------------------------
+function Show-MiniDashboardWindow {
+    if ($script:miniDashWindow -and $script:miniDashWindow.IsLoaded) {
+        try {
+            $script:miniDashWindow.Visibility = [System.Windows.Visibility]::Visible
+            return
+        } catch {
+            $script:miniDashWindow = $null
+        }
+    }
+
+    $miniXaml = @"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="NetSpeed Mini Dashboard"
+        Width="254" Height="162"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        Topmost="True"
+        ShowInTaskbar="False"
+        ShowActivated="False"
+        ResizeMode="NoResize"
+        FontFamily="Segoe UI Variable Text, Segoe UI">
+    <Border Name="MiniRoot" Background="#EC191919" BorderBrush="#33FFFFFF" BorderThickness="1" CornerRadius="10" Padding="11,9" Margin="4">
+        <Border.Effect>
+            <DropShadowEffect BlurRadius="12" ShadowDepth="3" Direction="270" Color="#000000" Opacity="0.65"/>
+        </Border.Effect>
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
+
+            <!-- Header: Status + Quality Badge + Analytics / Close -->
+            <Grid Grid.Row="0" Margin="0,0,0,7">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Ellipse Name="MiniStatusDot" Width="7" Height="7" Fill="#38E1B0" Margin="0,1,5,0" VerticalAlignment="Center"/>
+                    <TextBlock Name="MiniStatusText" Text="Checking..." FontSize="10.5" FontWeight="SemiBold" Foreground="#FFFFFF" TextTrimming="CharacterEllipsis" MaxWidth="92"/>
+                </StackPanel>
+                <Border Name="MiniQualBadge" Grid.Column="1" Background="#2638E1B0" BorderBrush="#8038E1B0" BorderThickness="1" CornerRadius="8" Padding="5,1" Margin="4,0,5,0" VerticalAlignment="Center">
+                    <TextBlock Name="MiniQualText" Text="--" FontSize="9" FontWeight="SemiBold" Foreground="#38E1B0" Typography.NumeralAlignment="Tabular"/>
+                </Border>
+                <Button Name="BtnMiniAnalytics" Grid.Column="2" Content="Stats" ToolTip="Open Advanced Analytics" Background="#26FFFFFF" Foreground="#D0E0F0" BorderThickness="0" Padding="5,1" FontSize="9" Cursor="Hand" Margin="0,0,4,0"/>
+                <Button Name="BtnMiniClose"     Grid.Column="3" Content="X"     ToolTip="Hide Mini Dashboard"     Background="Transparent" Foreground="#8FA3B8" BorderThickness="0" Padding="3,0" FontSize="10" FontWeight="Bold" Cursor="Hand"/>
+            </Grid>
+
+            <!-- Live Download / Upload Speeds -->
+            <Grid Grid.Row="1" Margin="0,0,0,7">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="1"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0" Margin="0,0,6,0">
+                    <TextBlock Text="DOWNLOAD" FontSize="8.5" Foreground="#8FA3B8" FontWeight="SemiBold"/>
+                    <TextBlock Typography.NumeralAlignment="Tabular" Margin="0,1,0,0">
+                        <Run Name="MiniDownVal"  Text="0.0"   FontSize="15" FontWeight="SemiBold" Foreground="#38E1B0"/>
+                        <Run Name="MiniDownUnit" Text=" KB/s" FontSize="9.5" Foreground="#B2C4D4"/>
+                    </TextBlock>
+                </StackPanel>
+                <Rectangle Grid.Column="1" Fill="#24FFFFFF" Margin="0,2"/>
+                <StackPanel Grid.Column="2" Margin="8,0,0,0">
+                    <TextBlock Text="UPLOAD" FontSize="8.5" Foreground="#8FA3B8" FontWeight="SemiBold"/>
+                    <TextBlock Typography.NumeralAlignment="Tabular" Margin="0,1,0,0">
+                        <Run Name="MiniUpVal"  Text="0.0"   FontSize="15" FontWeight="SemiBold" Foreground="#FFA447"/>
+                        <Run Name="MiniUpUnit" Text=" KB/s" FontSize="9.5" Foreground="#B2C4D4"/>
+                    </TextBlock>
+                </StackPanel>
+            </Grid>
+
+            <!-- Ping / Packet Loss / Jitter Strip -->
+            <Grid Grid.Row="2" Margin="0,0,0,6">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Border Grid.Column="0" Background="#14FFFFFF" CornerRadius="5" Padding="5,3" Margin="0,0,4,0">
+                    <StackPanel>
+                        <TextBlock Text="PING" FontSize="8" Foreground="#8FA3B8"/>
+                        <TextBlock Name="MiniPingText" Text="-- ms" FontSize="10.5" FontWeight="SemiBold" Foreground="#FFFFFF" Typography.NumeralAlignment="Tabular"/>
+                    </StackPanel>
+                </Border>
+                <Border Grid.Column="1" Background="#14FFFFFF" CornerRadius="5" Padding="5,3" Margin="0,0,4,0">
+                    <StackPanel>
+                        <TextBlock Text="LOSS" FontSize="8" Foreground="#8FA3B8"/>
+                        <TextBlock Name="MiniLossText" Text="0%" FontSize="10.5" FontWeight="SemiBold" Foreground="#FFFFFF" Typography.NumeralAlignment="Tabular"/>
+                    </StackPanel>
+                </Border>
+                <Border Grid.Column="2" Background="#14FFFFFF" CornerRadius="5" Padding="5,3">
+                    <StackPanel>
+                        <TextBlock Text="JITTER" FontSize="8" Foreground="#8FA3B8"/>
+                        <TextBlock Name="MiniJitterText" Text="-- ms" FontSize="10.5" FontWeight="SemiBold" Foreground="#FFFFFF" Typography.NumeralAlignment="Tabular"/>
+                    </StackPanel>
+                </Border>
+            </Grid>
+
+            <!-- Compact 30s Sparkline -->
+            <Grid Grid.Row="3" Height="28">
+                <Border Background="#10FFFFFF" CornerRadius="4" BorderBrush="#18FFFFFF" BorderThickness="1"/>
+                <Canvas Name="MiniGraphCanvas" Width="222" Height="28" ClipToBounds="True">
+                    <Polyline Name="MiniGraphDown" Stroke="#38E1B0" StrokeThickness="1.5"/>
+                    <Polyline Name="MiniGraphUp"   Stroke="#FFA447" StrokeThickness="1.5"/>
+                </Canvas>
+            </Grid>
+        </Grid>
+    </Border>
+</Window>
+"@
+
+    $mReader = [System.Xml.XmlReader]::Create([System.IO.StringReader]::new($miniXaml))
+    $mWin = [System.Windows.Markup.XamlReader]::Load($mReader)
+    $script:miniDashWindow = $mWin
+
+    # Restore saved position or place neatly in bottom-right corner
+    if ($null -ne $script:Config.MiniDashLeft -and $null -ne $script:Config.MiniDashTop) {
+        $mWin.Left = [double]$script:Config.MiniDashLeft
+        $mWin.Top  = [double]$script:Config.MiniDashTop
+    } else {
+        $work = [System.Windows.SystemParameters]::WorkArea
+        $mWin.Left = [Math]::Max(20, $work.Right - 270)
+        $mWin.Top  = [Math]::Max(20, $work.Bottom - 178)
+    }
+
+    $miniRoot        = $mWin.FindName('MiniRoot')
+    $miniStatusDot   = $mWin.FindName('MiniStatusDot')
+    $miniStatusText  = $mWin.FindName('MiniStatusText')
+    $miniQualBadge   = $mWin.FindName('MiniQualBadge')
+    $miniQualText    = $mWin.FindName('MiniQualText')
+    $btnMiniStats    = $mWin.FindName('BtnMiniAnalytics')
+    $btnMiniClose    = $mWin.FindName('BtnMiniClose')
+    $miniDownVal     = $mWin.FindName('MiniDownVal')
+    $miniDownUnit    = $mWin.FindName('MiniDownUnit')
+    $miniUpVal       = $mWin.FindName('MiniUpVal')
+    $miniUpUnit      = $mWin.FindName('MiniUpUnit')
+    $miniPingText    = $mWin.FindName('MiniPingText')
+    $miniLossText    = $mWin.FindName('MiniLossText')
+    $miniJitterText  = $mWin.FindName('MiniJitterText')
+    $miniGraphDown   = $mWin.FindName('MiniGraphDown')
+    $miniGraphUp     = $mWin.FindName('MiniGraphUp')
+
+    $miniRoot.Add_MouseLeftButtonDown({
+        try {
+            $mWin.DragMove()
+            $script:Config.MiniDashLeft = $mWin.Left
+            $script:Config.MiniDashTop  = $mWin.Top
+            Save-Config
+        } catch { }
+    })
+
+    $mWin.Add_SourceInitialized({
+        try {
+            $mh = (New-Object System.Windows.Interop.WindowInteropHelper($mWin)).Handle
+            $ex = [Win32]::GetWindowLong($mh, [Win32]::GWL_EXSTYLE).ToInt64()
+            [Win32]::SetWindowLong($mh, [Win32]::GWL_EXSTYLE, [IntPtr]($ex -bor [Win32]::WS_EX_TOOLWINDOW -bor [Win32]::WS_EX_NOACTIVATE)) | Out-Null
+        } catch { }
+    })
+
+    $btnMiniStats.Add_Click({ Show-AdvancedAnalyticsWindow })
+    $btnMiniClose.Add_Click({ Set-MiniDashboardVisible $false $true })
+    $mWin.Add_Closed({
+        $script:miniDashWindow    = $null
+        $script:miniDashUpdateAct = $null
+    })
+
+    $script:miniDashUpdateAct = {
+        param($fmtD, $fmtU, $qObj)
+        if (-not $mWin -or -not $mWin.IsLoaded) { return }
+        $miniDownVal.Text  = $fmtD.Val
+        $miniDownUnit.Text = $fmtD.Unit
+        $miniUpVal.Text    = $fmtU.Val
+        $miniUpUnit.Text   = $fmtU.Unit
+
+        # Status header
+        if ($script:Config.HealthMonitorEnabled -and $script:healthData) {
+            $miniStatusText.Text = $script:healthData.ShortStatus
+            if ($script:healthData.OverallState -eq 'Healthy') {
+                $miniStatusDot.Fill = $brushConverter.ConvertFromString('#38E1B0')
+            } elseif ($script:healthData.OverallState -eq 'Warn') {
+                $miniStatusDot.Fill = $brushConverter.ConvertFromString('#FFA447')
+            } else {
+                $miniStatusDot.Fill = $brushConverter.ConvertFromString('#FF4D4D')
+            }
+        } elseif ($qObj -and $qObj.Score -gt 0) {
+            $miniStatusText.Text = 'Connected'
+            $miniStatusDot.Fill  = $brushConverter.ConvertFromString('#38E1B0')
+        } else {
+            $miniStatusText.Text = 'Disconnected'
+            $miniStatusDot.Fill  = $brushConverter.ConvertFromString('#FF4D4D')
+        }
+
+        if ($qObj) {
+            $miniQualText.Text   = "$($qObj.Score)"
+            $miniPingText.Text   = if ($qObj.LatencyMs -ge 0) { "$($qObj.LatencyMs) ms" } else { '-- ms' }
+            $miniLossText.Text   = ('{0:0.#}%' -f $qObj.LossPct)
+            $miniJitterText.Text = if ($qObj.JitterMs -ge 0) { "$($qObj.JitterMs) ms" } else { '-- ms' }
+
+            $miniLossText.Foreground = if ($qObj.LossPct -ge 5.0) { $brushConverter.ConvertFromString('#FF6B7A') } elseif ($qObj.LossPct -gt 0) { $brushConverter.ConvertFromString('#FFA447') } else { $brushConverter.ConvertFromString('#38E1B0') }
+            switch ($qObj.Tier) {
+                'Excellent' {
+                    $miniQualBadge.Background  = $brushConverter.ConvertFromString('#2638E1B0')
+                    $miniQualBadge.BorderBrush = $brushConverter.ConvertFromString('#8038E1B0')
+                    $miniQualText.Foreground   = $brushConverter.ConvertFromString('#38E1B0')
+                }
+                'Good' {
+                    $miniQualBadge.Background  = $brushConverter.ConvertFromString('#2660CDFF')
+                    $miniQualBadge.BorderBrush = $brushConverter.ConvertFromString('#8060CDFF')
+                    $miniQualText.Foreground   = $brushConverter.ConvertFromString('#60CDFF')
+                }
+                'Fair' {
+                    $miniQualBadge.Background  = $brushConverter.ConvertFromString('#26FFA447')
+                    $miniQualBadge.BorderBrush = $brushConverter.ConvertFromString('#80FFA447')
+                    $miniQualText.Foreground   = $brushConverter.ConvertFromString('#FFA447')
+                }
+                default {
+                    $miniQualBadge.Background  = $brushConverter.ConvertFromString('#26FF4D4D')
+                    $miniQualBadge.BorderBrush = $brushConverter.ConvertFromString('#80FF4D4D')
+                    $miniQualText.Foreground   = $brushConverter.ConvertFromString('#FF6B7A')
+                }
+            }
+        }
+
+        # Update mini sparkline from $script:historyDown / $script:historyUp
+        $n = $script:historyDown.Count
+        if ($n -ge 2) {
+            $maxV = 10240.0
+            foreach ($v in $script:historyDown) { if ($v -gt $maxV) { $maxV = $v } }
+            foreach ($v in $script:historyUp)   { if ($v -gt $maxV) { $maxV = $v } }
+            $pD = New-Object System.Windows.Media.PointCollection
+            $pU = New-Object System.Windows.Media.PointCollection
+            for ($i = 0; $i -lt $n; $i++) {
+                $x = ($i / [Math]::Max(1, $n - 1)) * 222.0
+                $yD = 28.0 - (($script:historyDown[$i] / $maxV) * 24.0) - 2.0
+                $yU = 28.0 - (($script:historyUp[$i]   / $maxV) * 24.0) - 2.0
+                $pD.Add((New-Object System.Windows.Point($x, [Math]::Max(2.0, $yD))))
+                $pU.Add((New-Object System.Windows.Point($x, [Math]::Max(2.0, $yU))))
+            }
+            $miniGraphDown.Points = $pD
+            $miniGraphUp.Points   = $pU
+        }
+    }
+
+    $mWin.Show()
+}
+
+function Set-MiniDashboardVisible([bool]$visible, [bool]$save = $true) {
+    $script:Config.ShowMiniDashboard = $visible
+    if ($visible) {
+        Show-MiniDashboardWindow
+    } elseif ($script:miniDashWindow -and $script:miniDashWindow.IsLoaded) {
+        try { $script:miniDashWindow.Close() } catch { }
+    }
+    if ($menuMiniDash) { $menuMiniDash.IsChecked = $visible }
+    if ($save) { Save-Config }
+}
+
+# ------------------------------------------------------------------------------
+# 9d. Advanced Analytics Window (Bandwidth, Latency, App Usage & Network Events)
+# ------------------------------------------------------------------------------
+function Show-AdvancedAnalyticsWindow([string]$initialTab = 'Bandwidth') {
+    if ($script:analyticsWindow -and $script:analyticsWindow.IsLoaded) {
+        try {
+            $script:analyticsWindow.Activate() | Out-Null
+            if ($script:analyticsRefreshAct) { & $script:analyticsRefreshAct }
+            return
+        } catch {
+            $script:analyticsWindow = $null
+        }
+    }
+
+    $anaXaml = @"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="NetSpeedTaskbar - Advanced Analytics"
+        Width="780" Height="600"
+        MinWidth="660" MinHeight="480"
+        WindowStartupLocation="CenterScreen"
+        Background="#181818"
+        Foreground="#F2F2F2"
+        FontFamily="Segoe UI Variable Text, Segoe UI"
+        SnapsToDevicePixels="True">
+    <Window.Resources>
+        <Style x:Key="AnaTabBtn" TargetType="Button">
+            <Setter Property="Background" Value="#242424"/>
+            <Setter Property="Foreground" Value="#B2C4D4"/>
+            <Setter Property="BorderBrush" Value="#2AFFFFFF"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="13,6"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border Name="Bd" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="6" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#323232"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="AnaSmallBtn" TargetType="Button" BasedOn="{StaticResource AnaTabBtn}">
+            <Setter Property="Padding" Value="9,4"/>
+            <Setter Property="FontSize" Value="11"/>
+        </Style>
+    </Window.Resources>
+
+    <Grid Margin="18,16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- Header + Navigation Tabs -->
+        <Grid Grid.Row="0" Margin="0,0,0,12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <StackPanel Grid.Column="0">
+                <TextBlock Text="Advanced Network Analytics" FontSize="18" FontWeight="SemiBold" Foreground="#FFFFFF"/>
+                <TextBlock Name="AnaSubtitle" Text="Live rolling telemetry (last 3 minutes)" FontSize="11" Foreground="#8FA3B8" Margin="0,2,0,0"/>
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                <Button Name="BtnAnaBw"     Content="Bandwidth"     Style="{StaticResource AnaTabBtn}" Margin="0,0,6,0"/>
+                <Button Name="BtnAnaLat"    Content="Latency"       Style="{StaticResource AnaTabBtn}" Margin="0,0,6,0"/>
+                <Button Name="BtnAnaApps"   Content="App Usage"     Style="{StaticResource AnaTabBtn}" Margin="0,0,6,0"/>
+                <Button Name="BtnAnaEvents" Content="Network Events" Style="{StaticResource AnaTabBtn}"/>
+            </StackPanel>
+        </Grid>
+
+        <!-- Dynamic KPI Strip (4 Cards) -->
+        <Grid Grid.Row="1" Margin="0,0,0,12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <Border Grid.Column="0" Background="#222222" BorderBrush="#20FFFFFF" BorderThickness="1" CornerRadius="8" Padding="11,8" Margin="0,0,8,0">
+                <StackPanel>
+                    <TextBlock Name="AnaKpi1Title" Text="PEAK DOWNLOAD" FontSize="9.5" Foreground="#8FA3B8" FontWeight="SemiBold"/>
+                    <TextBlock Name="AnaKpi1Val"   Text="0 KB/s"        FontSize="16"  Foreground="#38E1B0" FontWeight="SemiBold" Typography.NumeralAlignment="Tabular" Margin="0,2,0,0"/>
+                    <TextBlock Name="AnaKpi1Sub"   Text="Avg: 0 KB/s"   FontSize="9.5" Foreground="#6C7F94"/>
+                </StackPanel>
+            </Border>
+            <Border Grid.Column="1" Background="#222222" BorderBrush="#20FFFFFF" BorderThickness="1" CornerRadius="8" Padding="11,8" Margin="0,0,8,0">
+                <StackPanel>
+                    <TextBlock Name="AnaKpi2Title" Text="PEAK UPLOAD" FontSize="9.5" Foreground="#8FA3B8" FontWeight="SemiBold"/>
+                    <TextBlock Name="AnaKpi2Val"   Text="0 KB/s"      FontSize="16"  Foreground="#FFA447" FontWeight="SemiBold" Typography.NumeralAlignment="Tabular" Margin="0,2,0,0"/>
+                    <TextBlock Name="AnaKpi2Sub"   Text="Avg: 0 KB/s" FontSize="9.5" Foreground="#6C7F94"/>
+                </StackPanel>
+            </Border>
+            <Border Grid.Column="2" Background="#222222" BorderBrush="#20FFFFFF" BorderThickness="1" CornerRadius="8" Padding="11,8" Margin="0,0,8,0">
+                <StackPanel>
+                    <TextBlock Name="AnaKpi3Title" Text="QUALITY SCORE" FontSize="9.5" Foreground="#8FA3B8" FontWeight="SemiBold"/>
+                    <TextBlock Name="AnaKpi3Val"   Text="--/100"        FontSize="16"  Foreground="#60CDFF" FontWeight="SemiBold" Typography.NumeralAlignment="Tabular" Margin="0,2,0,0"/>
+                    <TextBlock Name="AnaKpi3Sub"   Text="Checking..."   FontSize="9.5" Foreground="#6C7F94"/>
+                </StackPanel>
+            </Border>
+            <Border Grid.Column="3" Background="#222222" BorderBrush="#20FFFFFF" BorderThickness="1" CornerRadius="8" Padding="11,8">
+                <StackPanel>
+                    <TextBlock Name="AnaKpi4Title" Text="SESSION TOTAL" FontSize="9.5" Foreground="#8FA3B8" FontWeight="SemiBold"/>
+                    <TextBlock Name="AnaKpi4Val"   Text="0 B"           FontSize="16"  Foreground="#FFFFFF" FontWeight="SemiBold" Typography.NumeralAlignment="Tabular" Margin="0,2,0,0"/>
+                    <TextBlock Name="AnaKpi4Sub"   Text="Today: 0 B"    FontSize="9.5" Foreground="#6C7F94"/>
+                </StackPanel>
+            </Border>
+        </Grid>
+
+        <!-- Main Content Host (Switched by Tab) -->
+        <Grid Grid.Row="2">
+            <!-- TAB 1: BANDWIDTH GRAPH -->
+            <Border Name="PanelAnaBw" Background="#1F1F1F" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="8" Padding="14,12" Visibility="Visible">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <Grid Grid.Row="0" Margin="0,0,0,8">
+                        <StackPanel Orientation="Horizontal">
+                            <Ellipse Width="8" Height="8" Fill="#38E1B0" Margin="0,0,5,0" VerticalAlignment="Center"/>
+                            <TextBlock Text="Download" FontSize="11" Foreground="#D0E0F0" Margin="0,0,16,0"/>
+                            <Ellipse Width="8" Height="8" Fill="#FFA447" Margin="0,0,5,0" VerticalAlignment="Center"/>
+                            <TextBlock Text="Upload" FontSize="11" Foreground="#D0E0F0"/>
+                        </StackPanel>
+                        <TextBlock Name="AnaBwScaleLbl" Text="Scale: 0 - 10 KB/s" FontSize="10.5" Foreground="#8FA3B8" HorizontalAlignment="Right"/>
+                    </Grid>
+                    <Border Grid.Row="1" Background="#151515" BorderBrush="#1CFFFFFF" BorderThickness="1" CornerRadius="6" Padding="6">
+                        <Canvas Name="AnaBwCanvas" ClipToBounds="True">
+                            <Polygon  Name="AnaBwDownArea" Fill="#2238E1B0"/>
+                            <Polygon  Name="AnaBwUpArea"   Fill="#22FFA447"/>
+                            <Polyline Name="AnaBwDownLine" Stroke="#38E1B0" StrokeThickness="2"/>
+                            <Polyline Name="AnaBwUpLine"   Stroke="#FFA447" StrokeThickness="2"/>
+                        </Canvas>
+                    </Border>
+                    <Grid Grid.Row="2" Margin="0,6,0,0">
+                        <TextBlock Name="AnaBwSamplesLbl" Text="Samples: 0 / 180" FontSize="10" Foreground="#6C7F94"/>
+                        <TextBlock Text="Live updating every second" FontSize="10" Foreground="#6C7F94" HorizontalAlignment="Right"/>
+                    </Grid>
+                </Grid>
+            </Border>
+
+            <!-- TAB 2: LATENCY & STABILITY GRAPH -->
+            <Border Name="PanelAnaLat" Background="#1F1F1F" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="8" Padding="14,12" Visibility="Collapsed">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <Grid Grid.Row="0" Margin="0,0,0,8">
+                        <StackPanel Orientation="Horizontal">
+                            <Ellipse Width="8" Height="8" Fill="#60CDFF" Margin="0,0,5,0" VerticalAlignment="Center"/>
+                            <TextBlock Text="Latency (ms)" FontSize="11" Foreground="#D0E0F0" Margin="0,0,16,0"/>
+                            <Ellipse Width="8" Height="8" Fill="#FF4D4D" Margin="0,0,5,0" VerticalAlignment="Center"/>
+                            <TextBlock Text="Packet Loss (%)" FontSize="11" Foreground="#D0E0F0"/>
+                        </StackPanel>
+                        <TextBlock Name="AnaLatScaleLbl" Text="Scale: 0 - 100 ms" FontSize="10.5" Foreground="#8FA3B8" HorizontalAlignment="Right"/>
+                    </Grid>
+                    <Border Grid.Row="1" Background="#151515" BorderBrush="#1CFFFFFF" BorderThickness="1" CornerRadius="6" Padding="6">
+                        <Canvas Name="AnaLatCanvas" ClipToBounds="True">
+                            <Polygon  Name="AnaLatArea"  Fill="#2260CDFF"/>
+                            <Polyline Name="AnaLatLine"  Stroke="#60CDFF" StrokeThickness="2"/>
+                            <Polyline Name="AnaLossLine" Stroke="#FF4D4D" StrokeThickness="1.8"/>
+                        </Canvas>
+                    </Border>
+                    <Grid Grid.Row="2" Margin="0,6,0,0">
+                        <TextBlock Name="AnaLatMetaLbl" Text="Min / Avg / Max: --" FontSize="10" Foreground="#8FA3B8"/>
+                        <TextBlock Name="AnaLatDnsLbl"  Text="DNS: -- ms" FontSize="10" Foreground="#8FA3B8" HorizontalAlignment="Right"/>
+                    </Grid>
+                </Grid>
+            </Border>
+
+            <!-- TAB 3: APPLICATION USAGE -->
+            <Border Name="PanelAnaApps" Background="#1F1F1F" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="8" Padding="12" Visibility="Collapsed">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+                    <Grid Grid.Row="0" Margin="0,0,0,8">
+                        <StackPanel Orientation="Horizontal">
+                            <Button Name="BtnAnaAppsMonth" Content="This Month" Style="{StaticResource AnaSmallBtn}" Margin="0,0,6,0"/>
+                            <Button Name="BtnAnaAppsToday" Content="Today"      Style="{StaticResource AnaSmallBtn}"/>
+                        </StackPanel>
+                        <Button Name="BtnAnaOpenFullApps" Content="Open Full History Viewer..." Style="{StaticResource AnaSmallBtn}" HorizontalAlignment="Right"/>
+                    </Grid>
+                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                        <StackPanel Name="AnaAppsList"/>
+                    </ScrollViewer>
+                </Grid>
+            </Border>
+
+            <!-- TAB 4: NETWORK EVENTS & TIMELINE -->
+            <Border Name="PanelAnaEvents" Background="#1F1F1F" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="8" Padding="12" Visibility="Collapsed">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+                    <Grid Grid.Row="0" Margin="0,0,0,8">
+                        <StackPanel Orientation="Horizontal">
+                            <Button Name="BtnEvtAll"  Content="All"      Style="{StaticResource AnaSmallBtn}" Margin="0,0,5,0"/>
+                            <Button Name="BtnEvtErr"  Content="Errors"   Style="{StaticResource AnaSmallBtn}" Margin="0,0,5,0"/>
+                            <Button Name="BtnEvtWarn" Content="Warnings" Style="{StaticResource AnaSmallBtn}" Margin="0,0,5,0"/>
+                            <Button Name="BtnEvtInfo" Content="Info"     Style="{StaticResource AnaSmallBtn}"/>
+                        </StackPanel>
+                        <Button Name="BtnEvtClear" Content="Clear Events" Style="{StaticResource AnaSmallBtn}" HorizontalAlignment="Right"/>
+                    </Grid>
+                    <!-- Visual Event Timeline Graph -->
+                    <Border Grid.Row="1" Background="#151515" BorderBrush="#1CFFFFFF" BorderThickness="1" CornerRadius="5" Height="34" Margin="0,0,0,8" Padding="4">
+                        <Canvas Name="AnaEvtTimelineCanvas" ClipToBounds="True"/>
+                    </Border>
+                    <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
+                        <StackPanel Name="AnaEventsList"/>
+                    </ScrollViewer>
+                </Grid>
+            </Border>
+        </Grid>
+
+        <!-- Footer -->
+        <Grid Grid.Row="3" Margin="0,12,0,0">
+            <StackPanel Orientation="Horizontal">
+                <Button Name="BtnAnaToggleMini" Content="Toggle Mini Dashboard" Style="{StaticResource AnaSmallBtn}" Margin="0,0,8,0"/>
+                <Button Name="BtnAnaAlerts"     Content="Smart Alerts..."       Style="{StaticResource AnaSmallBtn}"/>
+            </StackPanel>
+            <Button Name="BtnAnaClose" Content="Close" Style="{StaticResource AnaTabBtn}" Padding="18,5" HorizontalAlignment="Right"/>
+        </Grid>
+    </Grid>
+</Window>
+"@
+
+    $aReader = [System.Xml.XmlReader]::Create([System.IO.StringReader]::new($anaXaml))
+    $aWin = [System.Windows.Markup.XamlReader]::Load($aReader)
+    $script:analyticsWindow = $aWin
+
+    $anaSubtitle     = $aWin.FindName('AnaSubtitle')
+    $btnAnaBw        = $aWin.FindName('BtnAnaBw')
+    $btnAnaLat       = $aWin.FindName('BtnAnaLat')
+    $btnAnaApps      = $aWin.FindName('BtnAnaApps')
+    $btnAnaEvents    = $aWin.FindName('BtnAnaEvents')
+    $kpi1T           = $aWin.FindName('AnaKpi1Title'); $kpi1V = $aWin.FindName('AnaKpi1Val'); $kpi1S = $aWin.FindName('AnaKpi1Sub')
+    $kpi2T           = $aWin.FindName('AnaKpi2Title'); $kpi2V = $aWin.FindName('AnaKpi2Val'); $kpi2S = $aWin.FindName('AnaKpi2Sub')
+    $kpi3T           = $aWin.FindName('AnaKpi3Title'); $kpi3V = $aWin.FindName('AnaKpi3Val'); $kpi3S = $aWin.FindName('AnaKpi3Sub')
+    $kpi4T           = $aWin.FindName('AnaKpi4Title'); $kpi4V = $aWin.FindName('AnaKpi4Val'); $kpi4S = $aWin.FindName('AnaKpi4Sub')
+    $panelBw         = $aWin.FindName('PanelAnaBw')
+    $panelLat        = $aWin.FindName('PanelAnaLat')
+    $panelApps       = $aWin.FindName('PanelAnaApps')
+    $panelEvents     = $aWin.FindName('PanelAnaEvents')
+    $bwCanvas        = $aWin.FindName('AnaBwCanvas')
+    $bwDownArea      = $aWin.FindName('AnaBwDownArea')
+    $bwUpArea        = $aWin.FindName('AnaBwUpArea')
+    $bwDownLine      = $aWin.FindName('AnaBwDownLine')
+    $bwUpLine        = $aWin.FindName('AnaBwUpLine')
+    $bwScaleLbl      = $aWin.FindName('AnaBwScaleLbl')
+    $bwSamplesLbl    = $aWin.FindName('AnaBwSamplesLbl')
+    $latCanvas       = $aWin.FindName('AnaLatCanvas')
+    $latArea         = $aWin.FindName('AnaLatArea')
+    $latLine         = $aWin.FindName('AnaLatLine')
+    $lossLine        = $aWin.FindName('AnaLossLine')
+    $latScaleLbl     = $aWin.FindName('AnaLatScaleLbl')
+    $latMetaLbl      = $aWin.FindName('AnaLatMetaLbl')
+    $latDnsLbl       = $aWin.FindName('AnaLatDnsLbl')
+    $btnAppsMonth    = $aWin.FindName('BtnAnaAppsMonth')
+    $btnAppsToday    = $aWin.FindName('BtnAnaAppsToday')
+    $btnOpenFullApps = $aWin.FindName('BtnAnaOpenFullApps')
+    $anaAppsList     = $aWin.FindName('AnaAppsList')
+    $btnEvtAll       = $aWin.FindName('BtnEvtAll')
+    $btnEvtErr       = $aWin.FindName('BtnEvtErr')
+    $btnEvtWarn      = $aWin.FindName('BtnEvtWarn')
+    $btnEvtInfo      = $aWin.FindName('BtnEvtInfo')
+    $btnEvtClear     = $aWin.FindName('BtnEvtClear')
+    $evtTimeline     = $aWin.FindName('AnaEvtTimelineCanvas')
+    $anaEventsList   = $aWin.FindName('AnaEventsList')
+    $btnToggleMini   = $aWin.FindName('BtnAnaToggleMini')
+    $btnAnaAlerts    = $aWin.FindName('BtnAnaAlerts')
+    $btnAnaClose     = $aWin.FindName('BtnAnaClose')
+
+    $aState = @{
+        Tab       = if ($initialTab -in 'Bandwidth','Latency','Apps','Events') { $initialTab } else { 'Bandwidth' }
+        AppPeriod = 'Monthly'
+        EvtFilter = 'All'
+    }
+
+    $bActBg  = $brushConverter.ConvertFromString('#2B4C7E')
+    $bActBd  = $brushConverter.ConvertFromString('#60CDFF')
+    $bIdleBg = $brushConverter.ConvertFromString('#242424')
+    $bIdleBd = $brushConverter.ConvertFromString('#2AFFFFFF')
+    $bWhite  = $brushConverter.ConvertFromString('#FFFFFF')
+    $bMuted  = $brushConverter.ConvertFromString('#B2C4D4')
+    $bMint   = $brushConverter.ConvertFromString('#38E1B0')
+    $bAmber  = $brushConverter.ConvertFromString('#FFA447')
+    $bBlue   = $brushConverter.ConvertFromString('#60CDFF')
+    $bRed    = $brushConverter.ConvertFromString('#FF6B7A')
+    $bRedBar = $brushConverter.ConvertFromString('#FF4D4D')
+    $bCardBg = $brushConverter.ConvertFromString('#262626')
+    $bTrack  = $brushConverter.ConvertFromString('#26FFFFFF')
+    $arrowD  = [char]0x2193
+    $arrowU  = [char]0x2191
+
+    $renderAnalytics = {
+        if (-not $aWin -or -not $aWin.IsLoaded) { return }
+
+        foreach ($tb in @(
+            @{ B = $btnAnaBw;     K = 'Bandwidth'; P = $panelBw },
+            @{ B = $btnAnaLat;    K = 'Latency';   P = $panelLat },
+            @{ B = $btnAnaApps;   K = 'Apps';      P = $panelApps },
+            @{ B = $btnAnaEvents; K = 'Events';    P = $panelEvents }
+        )) {
+            $on = ($aState.Tab -eq $tb.K)
+            $tb.B.Background  = if ($on) { $bActBg } else { $bIdleBg }
+            $tb.B.BorderBrush = if ($on) { $bActBd } else { $bIdleBd }
+            $tb.B.Foreground  = if ($on) { $bWhite } else { $bMuted }
+            $tb.P.Visibility  = if ($on) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+        }
+
+        # Shared telemetry statistics
+        $hist = $script:analyticsHistory
+        $cnt  = $hist.Count
+        $peakD = 0.0; $sumD = 0.0; $peakU = 0.0; $sumU = 0.0
+        $minLat = 999999; $maxLat = 0; $sumLat = 0.0; $latCnt = 0
+        foreach ($pt in $hist) {
+            if ($pt.DownBps -gt $peakD) { $peakD = $pt.DownBps }
+            if ($pt.UpBps   -gt $peakU) { $peakU = $pt.UpBps }
+            $sumD += $pt.DownBps; $sumU += $pt.UpBps
+            if ($pt.LatencyMs -ge 0) {
+                if ($pt.LatencyMs -lt $minLat) { $minLat = $pt.LatencyMs }
+                if ($pt.LatencyMs -gt $maxLat) { $maxLat = $pt.LatencyMs }
+                $sumLat += $pt.LatencyMs; $latCnt++
+            }
+        }
+        $avgD = if ($cnt -gt 0) { $sumD / $cnt } else { 0.0 }
+        $avgU = if ($cnt -gt 0) { $sumU / $cnt } else { 0.0 }
+        $avgLat = if ($latCnt -gt 0) { [int][Math]::Round($sumLat / $latCnt) } else { -1 }
+
+        $fPeakD = Format-Speed $peakD; $fAvgD = Format-Speed $avgD
+        $fPeakU = Format-Speed $peakU; $fAvgU = Format-Speed $avgU
+
+        $kpi1T.Text = 'PEAK DOWNLOAD'; $kpi1V.Text = "$($fPeakD.Val)$($fPeakD.Unit)"; $kpi1S.Text = "Avg: $($fAvgD.Val)$($fAvgD.Unit)"
+        $kpi2T.Text = 'PEAK UPLOAD';   $kpi2V.Text = "$($fPeakU.Val)$($fPeakU.Unit)"; $kpi2S.Text = "Avg: $($fAvgU.Val)$($fAvgU.Unit)"
+        if ($script:currentQuality) {
+            $kpi3T.Text = 'QUALITY SCORE'
+            $kpi3V.Text = "$($script:currentQuality.Score)/100"
+            $kpi3S.Text = "$($script:currentQuality.Label) · Loss: $($script:currentQuality.LossPct)%"
+        }
+        $sessTot  = $script:sessionRxBytes + $script:sessionTxBytes
+        $todayTot = $script:Config.DailyRxBytes + $script:Config.DailyTxBytes
+        $kpi4T.Text = 'SESSION TOTAL'; $kpi4V.Text = Format-DataSize $sessTot; $kpi4S.Text = "Today: $(Format-DataSize $todayTot)"
+
+        if ($aState.Tab -eq 'Bandwidth') {
+            $anaSubtitle.Text = 'Historical Download & Upload Bandwidth (rolling 180 samples)'
+            $bwSamplesLbl.Text = "Samples: $cnt / 180"
+            $w = if ($bwCanvas.ActualWidth -gt 20) { $bwCanvas.ActualWidth } else { 680.0 }
+            $h = if ($bwCanvas.ActualHeight -gt 20) { $bwCanvas.ActualHeight } else { 290.0 }
+            $maxY = [Math]::Max(10240.0, [Math]::Max($peakD, $peakU) * 1.15)
+            $fMax = Format-Speed $maxY
+            $bwScaleLbl.Text = "Scale: 0 - $($fMax.Val)$($fMax.Unit)"
+
+            if ($cnt -ge 2) {
+                $ptsD = New-Object System.Windows.Media.PointCollection
+                $ptsU = New-Object System.Windows.Media.PointCollection
+                $areaD = New-Object System.Windows.Media.PointCollection
+                $areaU = New-Object System.Windows.Media.PointCollection
+                $areaD.Add((New-Object System.Windows.Point(0, $h)))
+                $areaU.Add((New-Object System.Windows.Point(0, $h)))
+                for ($i = 0; $i -lt $cnt; $i++) {
+                    $x = ($i / [Math]::Max(1, $cnt - 1)) * $w
+                    $yD = [Math]::Max(4.0, $h - (($hist[$i].DownBps / $maxY) * ($h - 8.0)) - 2.0)
+                    $yU = [Math]::Max(4.0, $h - (($hist[$i].UpBps   / $maxY) * ($h - 8.0)) - 2.0)
+                    $ptsD.Add((New-Object System.Windows.Point($x, $yD)))
+                    $ptsU.Add((New-Object System.Windows.Point($x, $yU)))
+                    $areaD.Add((New-Object System.Windows.Point($x, $yD)))
+                    $areaU.Add((New-Object System.Windows.Point($x, $yU)))
+                }
+                $areaD.Add((New-Object System.Windows.Point($w, $h)))
+                $areaU.Add((New-Object System.Windows.Point($w, $h)))
+                $bwDownLine.Points = $ptsD; $bwUpLine.Points = $ptsU
+                $bwDownArea.Points = $areaD; $bwUpArea.Points = $areaU
+            }
+        } elseif ($aState.Tab -eq 'Latency') {
+            $anaSubtitle.Text = 'Historical Latency (ms) & Packet Loss (%) (rolling 180 samples)'
+            $w = if ($latCanvas.ActualWidth -gt 20) { $latCanvas.ActualWidth } else { 680.0 }
+            $h = if ($latCanvas.ActualHeight -gt 20) { $latCanvas.ActualHeight } else { 290.0 }
+            $maxL = [Math]::Max(100.0, $maxLat * 1.2)
+            $latScaleLbl.Text = "Latency Scale: 0 - $([int]$maxL) ms"
+            $latMetaLbl.Text  = if ($latCnt -gt 0) { "Min: $minLat ms   Avg: $avgLat ms   Max: $maxLat ms" } else { 'Waiting for ping samples...' }
+            $latDnsLbl.Text   = if ($script:currentQuality -and $script:currentQuality.DnsMs -ge 0) { "DNS: $($script:currentQuality.DnsMs) ms   Jitter: $($script:currentQuality.JitterMs) ms" } else { 'DNS: -- ms' }
+
+            if ($cnt -ge 2) {
+                $ptsL = New-Object System.Windows.Media.PointCollection
+                $areaL = New-Object System.Windows.Media.PointCollection
+                $ptsLoss = New-Object System.Windows.Media.PointCollection
+                $areaL.Add((New-Object System.Windows.Point(0, $h)))
+                for ($i = 0; $i -lt $cnt; $i++) {
+                    $x = ($i / [Math]::Max(1, $cnt - 1)) * $w
+                    $lv = if ($hist[$i].LatencyMs -ge 0) { [double]$hist[$i].LatencyMs } else { $maxL }
+                    $yL = [Math]::Max(4.0, $h - (($lv / $maxL) * ($h - 8.0)) - 2.0)
+                    $yP = [Math]::Max(4.0, $h - (([Math]::Min(100.0, [double]$hist[$i].LossPct) / 100.0) * ($h - 8.0)) - 2.0)
+                    $ptsL.Add((New-Object System.Windows.Point($x, $yL)))
+                    $areaL.Add((New-Object System.Windows.Point($x, $yL)))
+                    $ptsLoss.Add((New-Object System.Windows.Point($x, $yP)))
+                }
+                $areaL.Add((New-Object System.Windows.Point($w, $h)))
+                $latLine.Points = $ptsL; $latArea.Points = $areaL; $lossLine.Points = $ptsLoss
+            }
+        } elseif ($aState.Tab -eq 'Apps') {
+            $anaSubtitle.Text = "Top Application Data Consumption ($($aState.AppPeriod))"
+            $btnAppsMonth.Background = if ($aState.AppPeriod -eq 'Monthly') { $bActBg } else { $bIdleBg }
+            $btnAppsToday.Background = if ($aState.AppPeriod -eq 'Daily')   { $bActBg } else { $bIdleBg }
+            $anaAppsList.Children.Clear()
+            $map = if ($aState.AppPeriod -eq 'Daily') { $script:AppUsage.Daily } else { $script:AppUsage.Monthly }
+            $rows = @(Get-AppUsageSortedList $map 'Total' | Select-Object -First 15)
+            if ($rows.Count -eq 0) {
+                $tb = New-Object System.Windows.Controls.TextBlock
+                $tb.Text = 'No per-app usage recorded yet for this period.'
+                $tb.Foreground = $bMuted; $tb.Margin = New-Object System.Windows.Thickness(8, 24, 8, 8)
+                $anaAppsList.Children.Add($tb) | Out-Null
+            } else {
+                $maxTot = [Math]::Max(1L, $rows[0].Total)
+                $rk = 0
+                foreach ($r in $rows) {
+                    $rk++
+                    $c = New-Object System.Windows.Controls.Border
+                    $c.Background = $bCardBg; $c.CornerRadius = New-Object System.Windows.CornerRadius(6)
+                    $c.Padding = New-Object System.Windows.Thickness(10, 7, 10, 7); $c.Margin = New-Object System.Windows.Thickness(0, 2, 0, 2)
+                    $sp = New-Object System.Windows.Controls.StackPanel
+                    $g = New-Object System.Windows.Controls.Grid
+                    $g.ColumnDefinitions.Add((New-Object System.Windows.Controls.ColumnDefinition))
+                    $cr = New-Object System.Windows.Controls.ColumnDefinition; $cr.Width = [System.Windows.GridLength]::Auto
+                    $g.ColumnDefinitions.Add($cr)
+                    $t1 = New-Object System.Windows.Controls.TextBlock; $t1.Text = "#$rk  $($r.Name)"; $t1.FontSize = 12; $t1.FontWeight = [System.Windows.FontWeights]::SemiBold; $t1.Foreground = $bWhite
+                    $t2 = New-Object System.Windows.Controls.TextBlock; $t2.Text = ("{0} ({1:0.1}%)   {2}{3} / {4}{5}" -f (Format-DataSize $r.Total), $r.Pct, $arrowD, (Format-DataSize $r.Rx), $arrowU, (Format-DataSize $r.Tx)); $t2.FontSize = 11; $t2.Foreground = $bMuted
+                    [System.Windows.Controls.Grid]::SetColumn($t1, 0); [System.Windows.Controls.Grid]::SetColumn($t2, 1)
+                    $g.Children.Add($t1) | Out-Null; $g.Children.Add($t2) | Out-Null
+                    $sp.Children.Add($g) | Out-Null
+
+                    $trk = New-Object System.Windows.Controls.Border; $trk.Height = 5; $trk.Background = $bTrack; $trk.CornerRadius = New-Object System.Windows.CornerRadius(2.5); $trk.Margin = New-Object System.Windows.Thickness(0, 5, 0, 0)
+                    $bh = New-Object System.Windows.Controls.StackPanel; $bh.Orientation = [System.Windows.Controls.Orientation]::Horizontal
+                    $rxW = if ($r.Rx -gt 0) { [Math]::Max(2.0, ($r.Rx / [double]$maxTot) * 650.0) } else { 0.0 }
+                    $txW = if ($r.Tx -gt 0) { [Math]::Max(2.0, ($r.Tx / [double]$maxTot) * 650.0) } else { 0.0 }
+                    if ($rxW -gt 0) { $b1 = New-Object System.Windows.Controls.Border; $b1.Width = $rxW; $b1.Height = 5; $b1.Background = $bMint;  $bh.Children.Add($b1) | Out-Null }
+                    if ($txW -gt 0) { $b2 = New-Object System.Windows.Controls.Border; $b2.Width = $txW; $b2.Height = 5; $b2.Background = $bAmber; $bh.Children.Add($b2) | Out-Null }
+                    $trk.Child = $bh; $sp.Children.Add($trk) | Out-Null
+                    $c.Child = $sp; $anaAppsList.Children.Add($c) | Out-Null
+                }
+            }
+        } elseif ($aState.Tab -eq 'Events') {
+            $anaSubtitle.Text = "Network Events & Outage Timeline ($($script:networkEventLog.Count) recorded events)"
+            foreach ($eb in @(
+                @{ B = $btnEvtAll;  K = 'All' },
+                @{ B = $btnEvtErr;  K = 'Error' },
+                @{ B = $btnEvtWarn; K = 'Warning' },
+                @{ B = $btnEvtInfo; K = 'Info' }
+            )) {
+                $eb.B.Background = if ($aState.EvtFilter -eq $eb.K) { $bActBg } else { $bIdleBg }
+            }
+
+            # Draw Visual Event Timeline Graph
+            $evtTimeline.Children.Clear()
+            $tw = if ($evtTimeline.ActualWidth -gt 20) { $evtTimeline.ActualWidth } else { 680.0 }
+            $th = if ($evtTimeline.ActualHeight -gt 10) { $evtTimeline.ActualHeight } else { 24.0 }
+            $allEvts = @($script:networkEventLog)
+            if ($allEvts.Count -gt 0) {
+                $tMin = $allEvts[$allEvts.Count - 1].Time
+                $tMax = [DateTime]::Now
+                $spanSec = [Math]::Max(1.0, $tMax.Subtract($tMin).TotalSeconds)
+                foreach ($ev in $allEvts) {
+                    $xPos = [Math]::Max(2.0, [Math]::Min($tw - 6.0, ($ev.Time.Subtract($tMin).TotalSeconds / $spanSec) * ($tw - 8.0)))
+                    $tick = New-Object System.Windows.Shapes.Rectangle
+                    $tick.Width  = 4
+                    $tick.Height = $th - 4
+                    $tick.RadiusX = 2; $tick.RadiusY = 2
+                    $tick.Fill = if ($ev.Level -eq 'Error') { $bRedBar } elseif ($ev.Level -eq 'Warning') { $bAmber } else { $bMint }
+                    $tick.ToolTip = "[$($ev.TimeStr)] $($ev.Category): $($ev.Message)"
+                    [System.Windows.Controls.Canvas]::SetLeft($tick, $xPos)
+                    [System.Windows.Controls.Canvas]::SetTop($tick, 2)
+                    $evtTimeline.Children.Add($tick) | Out-Null
+                }
+            }
+
+            $anaEventsList.Children.Clear()
+            $filtered = if ($aState.EvtFilter -eq 'All') { $allEvts } else { @($allEvts | Where-Object { $_.Level -eq $aState.EvtFilter }) }
+            if ($filtered.Count -eq 0) {
+                $tb = New-Object System.Windows.Controls.TextBlock
+                $tb.Text = 'No network events match the current filter.'
+                $tb.Foreground = $bMuted; $tb.Margin = New-Object System.Windows.Thickness(8, 18, 8, 8)
+                $anaEventsList.Children.Add($tb) | Out-Null
+            } else {
+                foreach ($ev in $filtered) {
+                    $tb = New-Object System.Windows.Controls.TextBlock
+                    $tb.Text = "[$($ev.TimeStr)]  $($ev.Category)  —  $($ev.Message)"
+                    $tb.FontSize = 11
+                    $tb.TextWrapping = [System.Windows.TextWrapping]::Wrap
+                    $tb.Margin = New-Object System.Windows.Thickness(4, 3, 4, 3)
+                    $tb.Foreground = if ($ev.Level -eq 'Error') { $bRed } elseif ($ev.Level -eq 'Warning') { $bAmber } else { $bMint }
+                    $anaEventsList.Children.Add($tb) | Out-Null
+                }
+            }
+        }
+    }
+
+    $script:analyticsRefreshAct = $renderAnalytics
+
+    $btnAnaBw.Add_Click({     $aState.Tab = 'Bandwidth'; & $renderAnalytics })
+    $btnAnaLat.Add_Click({    $aState.Tab = 'Latency';   & $renderAnalytics })
+    $btnAnaApps.Add_Click({   $aState.Tab = 'Apps';      & $renderAnalytics })
+    $btnAnaEvents.Add_Click({ $aState.Tab = 'Events';    & $renderAnalytics })
+    $btnAppsMonth.Add_Click({ $aState.AppPeriod = 'Monthly'; & $renderAnalytics })
+    $btnAppsToday.Add_Click({ $aState.AppPeriod = 'Daily';   & $renderAnalytics })
+    $btnOpenFullApps.Add_Click({ Show-AppUsageHistoryWindow $aState.AppPeriod })
+    $btnEvtAll.Add_Click({  $aState.EvtFilter = 'All';     & $renderAnalytics })
+    $btnEvtErr.Add_Click({  $aState.EvtFilter = 'Error';   & $renderAnalytics })
+    $btnEvtWarn.Add_Click({ $aState.EvtFilter = 'Warning'; & $renderAnalytics })
+    $btnEvtInfo.Add_Click({ $aState.EvtFilter = 'Info';    & $renderAnalytics })
+    $btnEvtClear.Add_Click({ $script:networkEventLog.Clear(); & $renderAnalytics })
+    $btnToggleMini.Add_Click({ Set-MiniDashboardVisible (-not [bool]$script:Config.ShowMiniDashboard) $true })
+    $btnAnaAlerts.Add_Click({ Show-SmartAlertsWindow })
+    $btnAnaClose.Add_Click({ $aWin.Close() })
+    $aWin.Add_SizeChanged({ & $renderAnalytics })
+    $aWin.Add_Closed({
+        $script:analyticsWindow     = $null
+        $script:analyticsRefreshAct = $null
+    })
+
+    $aWin.Show()
+    & $renderAnalytics
+}
+
+# Right-Click Menu Entries for Floating Mini Dashboard & Advanced Analytics
+$menuMiniDash = New-Object System.Windows.Controls.MenuItem
+$menuMiniDash.Header      = 'Floating Mini Dashboard'
+$menuMiniDash.IsCheckable = $true
+$menuMiniDash.IsChecked   = [bool]$script:Config.ShowMiniDashboard
+$menuMiniDash.Add_Click({ Set-MiniDashboardVisible $menuMiniDash.IsChecked $true })
+$menu.Items.Add($menuMiniDash) | Out-Null
+
+$menuAnalytics = New-Object System.Windows.Controls.MenuItem
+$menuAnalytics.Header = 'Advanced Analytics...'
+$menuAnalytics.Add_Click({ Show-AdvancedAnalyticsWindow 'Bandwidth' })
+$menu.Items.Add($menuAnalytics) | Out-Null
 
 # Top Consumers Submenu (Which app is using bandwidth)
 $menuTopConsumers = New-Object System.Windows.Controls.MenuItem
@@ -5518,6 +6396,12 @@ $win.Add_Closed({
         if ($script:smartAlertWindow -and $script:smartAlertWindow.IsLoaded) {
             try { $script:smartAlertWindow.Close() } catch { }
         }
+        if ($script:miniDashWindow -and $script:miniDashWindow.IsLoaded) {
+            try { $script:miniDashWindow.Close() } catch { }
+        }
+        if ($script:analyticsWindow -and $script:analyticsWindow.IsLoaded) {
+            try { $script:analyticsWindow.Close() } catch { }
+        }
         if ($script:topConsumerPs) {
             $script:topConsumerPs.Dispose()
             $script:topConsumerPs = $null
@@ -5594,6 +6478,9 @@ $win.Add_SourceInitialized({
     }
     if (-not $script:Config.ShowTaskbarWidget) {
         $win.Visibility = [System.Windows.Visibility]::Hidden
+    }
+    if ($script:Config.ShowMiniDashboard) {
+        Show-MiniDashboardWindow
     }
 
     # Hook WM_DISPLAYCHANGE (0x007E) & WM_DPICHANGED (0x02E0) for instant multi-monitor & scaling auto-reposition
@@ -6400,6 +7287,37 @@ $timer.Add_Tick({
 
         # Evaluate user-defined Smart Alert rules (Ping, Packet Loss, Low Speed, Disconnect)
         Evaluate-SmartAlerts -elapsedSec $elapsedSec -downBytesPerSec $dRx -hasActiveAdapter $hasActiveNet -qualityObj $qScore
+
+        # Record rolling telemetry for Advanced Analytics graphs
+        Record-AnalyticsSample -downBps $dRx -upBps $dTx -latencyMs $qScore.LatencyMs -lossPct $qScore.LossPct -qualityScore $qScore.Score
+
+        # Log adapter & health state transitions to Network Events timeline
+        $curAdapterLbl = if ($tipAdapterName) { [string]$tipAdapterName.Text } else { '' }
+        if ($curAdapterLbl -and $curAdapterLbl -ne 'Checking...' -and $curAdapterLbl -ne $script:lastLoggedAdapter) {
+            if ($script:lastLoggedAdapter) {
+                $lvl = if ($curAdapterLbl -eq 'Disconnected') { 'Error' } else { 'Info' }
+                Add-NetworkEvent $lvl 'Adapter' "Connection changed: $curAdapterLbl"
+            }
+            $script:lastLoggedAdapter = $curAdapterLbl
+        }
+        if ($script:Config.HealthMonitorEnabled -and $script:healthData) {
+            $hKey = "$($script:healthData.OverallState):$($script:healthData.DetailStatus)"
+            if ($hKey -ne $script:lastLoggedHealth) {
+                if ($script:lastLoggedHealth) {
+                    $hLvl = if ($script:healthData.OverallState -eq 'Fail') { 'Error' } elseif ($script:healthData.OverallState -eq 'Warn') { 'Warning' } else { 'Info' }
+                    Add-NetworkEvent $hLvl 'Health' $script:healthData.DetailStatus
+                }
+                $script:lastLoggedHealth = $hKey
+            }
+        }
+
+        # Live update Floating Mini Dashboard & Advanced Analytics windows if open
+        if ($script:miniDashUpdateAct) {
+            try { & $script:miniDashUpdateAct $fmtDown $fmtUp $qScore } catch { }
+        }
+        if ($script:analyticsRefreshAct) {
+            try { & $script:analyticsRefreshAct } catch { }
+        }
         if ($tipQualityBadge -and $tipQualityText) {
             $midDot = [char]0x00B7
             $tipQualityText.Text = "$($qScore.Score) $midDot $($qScore.Label)"
