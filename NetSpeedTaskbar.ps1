@@ -885,6 +885,8 @@ $defaultConfig = @{
     ShowMiniDashboard  = $false            # Show optional Floating Mini Dashboard window
     MiniDashLeft       = $null             # Saved X position of Floating Mini Dashboard
     MiniDashTop        = $null             # Saved Y position of Floating Mini Dashboard
+    DashboardTheme     = 'Dark'            # Unified Window theme: Dark, Light
+    LastDashboardPage  = 'Overview'        # Preserves last selected page in Unified Window
     Theme              = 'Auto'            # Auto, Fluent, FluentLight, BluePurple, White, Cyber
     Layout             = 'Stacked'         # Stacked (2 rows), Inline (1 row)
     IntervalMs         = 1000              # 500, 1000, 2000
@@ -969,6 +971,8 @@ function Load-Config {
             if ($null -ne $cfg.ShowTrayIcon)       { $cfg.ShowTrayIcon       = [bool]$cfg.ShowTrayIcon }       else { $cfg.ShowTrayIcon       = $false }
             if ($null -ne $cfg.ShowTaskbarWidget)  { $cfg.ShowTaskbarWidget  = [bool]$cfg.ShowTaskbarWidget }  else { $cfg.ShowTaskbarWidget  = $true }
             if ($null -ne $cfg.ShowMiniDashboard)  { $cfg.ShowMiniDashboard  = [bool]$cfg.ShowMiniDashboard }  else { $cfg.ShowMiniDashboard  = $false }
+            if (-not $cfg.DashboardTheme)          { $cfg.DashboardTheme     = 'Dark' }
+            if (-not $cfg.LastDashboardPage)       { $cfg.LastDashboardPage  = 'Overview' }
             # Safety guard: never allow both taskbar widget hidden AND tray icon hidden, or click-through without tray icon
             if ($cfg.ClickThrough -and -not $cfg.ShowTrayIcon) { $cfg.ShowTrayIcon = $true }
             if (-not $cfg.ShowTaskbarWidget -and -not $cfg.ShowTrayIcon) { $cfg.ShowTaskbarWidget = $true }
