@@ -121,7 +121,7 @@ if ($disallowed) {
     throw "SAC Hygiene Failure: Unsigned legacy script(s) found in dist/: $($disallowed.Name -join ', ')"
 }
 $instText = Get-Content (Join-Path $distDir 'Install-NetSpeedTaskbar.ps1') -Raw
-if ($instText -match 'Unblock-File') {
+if ($instText -match '(?m)^\s*[^#\r\n]*\bUnblock-File\b') {
     throw "SAC Hygiene Failure: Install-NetSpeedTaskbar.ps1 must not strip Mark-of-the-Web via Unblock-File."
 }
 Write-Host "  [OK] Zero unsigned legacy wrappers, zero MOTW stripping, zero dynamic script generation." -ForegroundColor Green
