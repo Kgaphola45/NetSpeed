@@ -22,6 +22,8 @@ A high-performance, seamless network speed monitor built specifically for Window
   - **Right Click Context Menu (Windows 11 Dark Theme)**:
     - **Lock Position**: Prevent accidental dragging.
     - **Auto-Hide in Fullscreen / Games**: Automatically hides the widget when an exclusive fullscreen game, borderless fullscreen video/game, or common game process is active on the widget's monitor; uncheck to force-show.
+    - **Click-Through Mode**: Applies Win32 `WS_EX_TRANSPARENT` so mouse clicks pass straight through the widget to whatever is underneath (automatically enables the System Tray Icon so you can still access the menu).
+    - **Show System Tray Icon / Show Taskbar Widget**: Add a persistent system tray icon with a live speed & quality tooltip (right-click opens the exact same Fluent Dark menu; left-click toggles the floating taskbar widget for tray-only mode).
     - **Snap to Taskbar & Pin to Monitor (Multi-Monitor)**: Realign to the tray area on your current monitor or any connected screen, or **Pin to Monitor** to remember per-monitor positions across monitor connect/disconnect, auto-reposition on `WM_DISPLAYCHANGE` / `WM_DPICHANGED` (resolution & DPI changes), and automatically fall back to the Primary Monitor if the pinned display disconnects.
     - **Click Shortcuts**: Configure what Double-Click and Middle-Click do.
     - **Network Adapter**: Switch between **Auto (Active Internet Gateway)**, **All Physical Adapters**, or pin to a specific adapter (e.g. Wi-Fi, Ethernet). Automatically filters out virtual clutter from WSL, Hyper-V, and VPN tunnels.

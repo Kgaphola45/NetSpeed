@@ -303,6 +303,18 @@ data cap:
   is saved automatically.
 - Lock Position:
   Toggle via the right-click menu to prevent accidental dragging.
+- Click-Through Mode (WS_EX_TRANSPARENT):
+  Lets all mouse clicks pass straight through the widget to whatever is
+  underneath. Automatically enables the System Tray Icon when turned on so you
+  always retain full access to the settings menu.
+- System Tray Icon Toggle & Tray-Only Mode:
+  * Enable "Show System Tray Icon" to add a persistent NetSpeed icon in the
+    Windows notification area with a live download/upload/quality tooltip.
+  * Right-clicking the tray icon opens the exact same Windows 11 dark menu.
+  * Left-clicking the tray icon (or toggling "Show Taskbar Widget") lets you
+    show/hide the floating taskbar widget for tray-only mode.
+  * Built-in safety guards prevent disabling the tray icon while Click-Through
+    Mode is active or the taskbar widget is hidden.
 - Configurable Double-Click & Middle-Click Shortcuts:
   Assign Double-Click (default: Task Manager) and Middle-Click (default: Windows
   Network Settings) to any of the following actions:

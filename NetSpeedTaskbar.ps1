@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     NetSpeedTaskbar - Windows 11 Native Network Speed Taskbar Widget
 .DESCRIPTION
@@ -2294,7 +2294,7 @@ $script:displayReconcileTimer.Interval = [TimeSpan]::FromMilliseconds(350)
 $script:displayReconcileTimer.Add_Tick({
     $script:displayReconcileTimer.Stop()
     Reconcile-MonitorPosition
-    if ($script:hwnd -ne [IntPtr]::Zero -and -not $script:isAutoHidden) {
+    if ($script:hwnd -ne [IntPtr]::Zero -and -not $script:isAutoHidden -and $script:Config.ShowTaskbarWidget) {
         [Win32]::ForceTopmost($script:hwnd)
     }
 })
@@ -2984,6 +2984,12 @@ $script:isAutoHidden = $false
 function Update-FullscreenAutoHide {
     try {
         if ($script:hwnd -eq [IntPtr]::Zero) { return }
+        if (-not $script:Config.ShowTaskbarWidget) {
+            if ($win.Visibility -ne [System.Windows.Visibility]::Hidden) {
+                $win.Visibility = [System.Windows.Visibility]::Hidden
+            }
+            return
+        }
         if (-not $script:Config.AutoHideFullscreen) {
             if ($script:isAutoHidden) {
                 $script:isAutoHidden = $false
@@ -3019,6 +3025,157 @@ $menuAutoHideFs.Add_Click({
     Update-FullscreenAutoHide
 })
 $menu.Items.Add($menuAutoHideFs) | Out-Null
+
+# ------------------------------------------------------------------------------
+# Click-Through Mode (WS_EX_TRANSPARENT) & Persistent System Tray Icon
+# ------------------------------------------------------------------------------
+$script:trayIcon = $null
+
+function Get-AppTrayIcon {
+    try {
+        $icoPath = Join-Path $script:ScriptDir 'NetSpeedIcon.ico'
+        if (Test-Path $icoPath) {
+            return New-Object System.Drawing.Icon($icoPath)
+        }
+        $exePath = Join-Path $script:ScriptDir 'NetSpeedTaskbar.exe'
+        if (Test-Path $exePath) {
+            return [System.Drawing.Icon]::ExtractAssociatedIcon($exePath)
+        }
+    } catch { }
+    return [System.Drawing.SystemIcons]::Application
+}
+
+function Apply-ClickThroughStyle([bool]$enabled) {
+    if ($script:hwnd -eq [IntPtr]::Zero) { return }
+    try {
+        $exStyle = [Win32]::GetWindowLong($script:hwnd, [Win32]::GWL_EXSTYLE).ToInt64()
+        if ($enabled) {
+            $exStyle = $exStyle -bor [Win32]::WS_EX_TRANSPARENT
+        } else {
+            $exStyle = $exStyle -band (-bnot [long][Win32]::WS_EX_TRANSPARENT)
+        }
+        [Win32]::SetWindowLong($script:hwnd, [Win32]::GWL_EXSTYLE, [IntPtr]$exStyle) | Out-Null
+    } catch { }
+}
+
+function Ensure-TrayIconInitialized {
+    if ($null -ne $script:trayIcon) { return }
+    $ti = New-Object System.Windows.Forms.NotifyIcon
+    $ti.Icon = Get-AppTrayIcon
+    $ti.Text = 'NetSpeedTaskbar'
+    $ti.Add_MouseUp({
+        param($s, $e)
+        if ($e.Button -eq [System.Windows.Forms.MouseButtons]::Right) {
+            try {
+                $win.Dispatcher.BeginInvoke([Action]{
+                    try {
+                        if ($script:hwnd -ne [IntPtr]::Zero) {
+                            [Win32]::SetForegroundWindow($script:hwnd) | Out-Null
+                        }
+                        $menu.PlacementTarget = $null
+                        $menu.Placement       = [System.Windows.Controls.Primitives.PlacementMode]::MousePoint
+                        $menu.IsOpen          = $true
+                    } catch { }
+                }) | Out-Null
+            } catch { }
+        } elseif ($e.Button -eq [System.Windows.Forms.MouseButtons]::Left) {
+            try {
+                $win.Dispatcher.BeginInvoke([Action]{
+                    Set-TaskbarWidgetVisible (-not [bool]$script:Config.ShowTaskbarWidget) $true
+                }) | Out-Null
+            } catch { }
+        }
+    })
+    $script:trayIcon = $ti
+}
+
+function Set-TrayIconVisible([bool]$visible, [bool]$save = $true) {
+    if (-not $visible) {
+        # Safety guard: disabling tray icon while Click-Through or Widget Hidden would leave no way to open the menu
+        if ($script:Config.ClickThrough) {
+            $script:Config.ClickThrough = $false
+            Apply-ClickThroughStyle $false
+            if ($menuClickThrough) { $menuClickThrough.IsChecked = $false }
+        }
+        if (-not $script:Config.ShowTaskbarWidget) {
+            $script:Config.ShowTaskbarWidget = $true
+            if ($menuShowWidget) { $menuShowWidget.IsChecked = $true }
+            if (-not $script:isAutoHidden) {
+                $win.Visibility = [System.Windows.Visibility]::Visible
+                if ($script:hwnd -ne [IntPtr]::Zero) { [Win32]::ForceTopmost($script:hwnd) }
+            }
+        }
+    }
+
+    $script:Config.ShowTrayIcon = $visible
+    if ($visible) {
+        Ensure-TrayIconInitialized
+        $script:trayIcon.Visible = $true
+    } elseif ($null -ne $script:trayIcon) {
+        $script:trayIcon.Visible = $false
+    }
+    if ($menuTrayIcon) { $menuTrayIcon.IsChecked = $visible }
+    if ($save) { Save-Config }
+}
+
+function Set-ClickThroughMode([bool]$enabled, [bool]$save = $true) {
+    $script:Config.ClickThrough = $enabled
+    Apply-ClickThroughStyle $enabled
+    if ($enabled -and -not $script:Config.ShowTrayIcon) {
+        # Auto-enable tray icon so the user can always right-click to access the menu
+        Set-TrayIconVisible $true $false
+    }
+    if ($menuClickThrough) { $menuClickThrough.IsChecked = $enabled }
+    if ($save) { Save-Config }
+}
+
+function Set-TaskbarWidgetVisible([bool]$visible, [bool]$save = $true) {
+    if (-not $visible -and -not $script:Config.ShowTrayIcon) {
+        # Auto-enable tray icon if user hides the floating widget
+        Set-TrayIconVisible $true $false
+    }
+    $script:Config.ShowTaskbarWidget = $visible
+    if ($visible) {
+        if (-not $script:isAutoHidden) {
+            $win.Visibility = [System.Windows.Visibility]::Visible
+            if ($script:hwnd -ne [IntPtr]::Zero) { [Win32]::ForceTopmost($script:hwnd) }
+        }
+    } else {
+        $win.Visibility = [System.Windows.Visibility]::Hidden
+    }
+    if ($menuShowWidget) { $menuShowWidget.IsChecked = $visible }
+    if ($save) { Save-Config }
+}
+
+$menuClickThrough = New-Object System.Windows.Controls.MenuItem
+$menuClickThrough.Header      = 'Click-Through Mode'
+$menuClickThrough.IsCheckable = $true
+$menuClickThrough.IsChecked   = [bool]$script:Config.ClickThrough
+$menuClickThrough.ToolTip     = 'Clicks pass through the widget (auto-enables System Tray Icon for menu access)'
+$menuClickThrough.Add_Click({
+    Set-ClickThroughMode $menuClickThrough.IsChecked $true
+})
+$menu.Items.Add($menuClickThrough) | Out-Null
+
+$menuTrayIcon = New-Object System.Windows.Controls.MenuItem
+$menuTrayIcon.Header      = 'Show System Tray Icon'
+$menuTrayIcon.IsCheckable = $true
+$menuTrayIcon.IsChecked   = [bool]$script:Config.ShowTrayIcon
+$menuTrayIcon.ToolTip     = 'Show icon in the system tray (right-click opens this menu; left-click toggles widget)'
+$menuTrayIcon.Add_Click({
+    Set-TrayIconVisible $menuTrayIcon.IsChecked $true
+})
+$menu.Items.Add($menuTrayIcon) | Out-Null
+
+$menuShowWidget = New-Object System.Windows.Controls.MenuItem
+$menuShowWidget.Header      = 'Show Taskbar Widget'
+$menuShowWidget.IsCheckable = $true
+$menuShowWidget.IsChecked   = [bool]$script:Config.ShowTaskbarWidget
+$menuShowWidget.ToolTip     = 'Uncheck to run in System Tray Icon-only mode'
+$menuShowWidget.Add_Click({
+    Set-TaskbarWidgetVisible $menuShowWidget.IsChecked $true
+})
+$menu.Items.Add($menuShowWidget) | Out-Null
 
 # Snap to Taskbar Submenu (Dynamic Multi-Monitor aware)
 $menuSnap = New-Object System.Windows.Controls.MenuItem
@@ -4801,6 +4958,9 @@ $menuReset.Add_Click({
         Set-LayoutMode 'Stacked'
         Set-WidgetOpacity 1.0
         Set-FontSizePreset 'Standard'
+        Set-ClickThroughMode $false $false
+        Set-TaskbarWidgetVisible $true $false
+        Set-TrayIconVisible $false $false
         Snap-ToPrimaryTaskbar
         Start-HealthMonitorSample $true
     }
@@ -4850,6 +5010,11 @@ $win.Add_Closed({
             $script:capNotifyIcon.Dispose()
             $script:capNotifyIcon = $null
         }
+        if ($script:trayIcon) {
+            $script:trayIcon.Visible = $false
+            $script:trayIcon.Dispose()
+            $script:trayIcon = $null
+        }
         if ($script:hWinEventHook -and $script:hWinEventHook -ne [IntPtr]::Zero) {
             [Win32]::UnhookWinEvent($script:hWinEventHook) | Out-Null
             $script:hWinEventHook = [IntPtr]::Zero
@@ -4888,6 +5053,17 @@ $win.Add_SourceInitialized({
     $newExStyle = [IntPtr]($exStyle.ToInt64() -bor [Win32]::WS_EX_TOOLWINDOW -bor [Win32]::WS_EX_NOACTIVATE -bor [Win32]::WS_EX_TOPMOST)
     [Win32]::SetWindowLong($script:hwnd, [Win32]::GWL_EXSTYLE, $newExStyle) | Out-Null
 
+    # Apply saved Click-Through, System Tray Icon, and Taskbar Widget visibility settings
+    if ($script:Config.ClickThrough) {
+        Apply-ClickThroughStyle $true
+    }
+    if ($script:Config.ShowTrayIcon) {
+        Set-TrayIconVisible $true $false
+    }
+    if (-not $script:Config.ShowTaskbarWidget) {
+        $win.Visibility = [System.Windows.Visibility]::Hidden
+    }
+
     # Hook WM_DISPLAYCHANGE (0x007E) & WM_DPICHANGED (0x02E0) for instant multi-monitor & scaling auto-reposition
     try {
         $script:hwndSource = [System.Windows.Interop.HwndSource]::FromHwnd($script:hwnd)
@@ -4904,7 +5080,7 @@ $win.Add_SourceInitialized({
     } catch { }
 
     # Reassert HWND_TOPMOST over taskbar
-    if (-not $script:isAutoHidden) {
+    if (-not $script:isAutoHidden -and $script:Config.ShowTaskbarWidget) {
         [Win32]::ForceTopmost($script:hwnd)
     }
 
@@ -4915,7 +5091,7 @@ $win.Add_SourceInitialized({
             param($hHook, $eventType, $hwnd, $idObject, $idChild, $dwEventThread, $dwmsEventTime)
             try {
                 Update-FullscreenAutoHide
-                if ($script:hwnd -and $script:hwnd -ne [IntPtr]::Zero -and -not $script:isAutoHidden) {
+                if ($script:hwnd -and $script:hwnd -ne [IntPtr]::Zero -and -not $script:isAutoHidden -and $script:Config.ShowTaskbarWidget) {
                     [Win32]::ForceTopmost($script:hwnd)
                 }
             } catch { }
@@ -4934,7 +5110,7 @@ $win.Add_SourceInitialized({
 
 $win.Add_Deactivated({
     try {
-        if ($script:hwnd -and $script:hwnd -ne [IntPtr]::Zero -and -not $script:isAutoHidden) {
+        if ($script:hwnd -and $script:hwnd -ne [IntPtr]::Zero -and -not $script:isAutoHidden -and $script:Config.ShowTaskbarWidget) {
             [Win32]::ForceTopmost($script:hwnd)
         }
     } catch { }
@@ -5851,9 +6027,19 @@ $timer.Add_Tick({
         }
     }
 
+    # Update System Tray Icon live hover tooltip (max 63 chars in WinForms)
+    if ($script:trayIcon -and $script:trayIcon.Visible) {
+        try {
+            $qStr = if ($script:currentQuality) { " | Q:$($script:currentQuality.Score)" } else { '' }
+            $trayTip = ("NetSpeed {0}{1}{2} {3}{4}{5}{6}" -f [char]0x2193, $fmtDown.Val, $fmtDown.Unit, [char]0x2191, $fmtUp.Val, $fmtUp.Unit, $qStr)
+            if ($trayTip.Length -gt 63) { $trayTip = $trayTip.Substring(0, 63) }
+            $script:trayIcon.Text = $trayTip
+        } catch { }
+    }
+
     # Check Fullscreen / Game Auto-Hide & maintain Z-Order on top of taskbar
     Update-FullscreenAutoHide
-    if ($script:hwnd -ne [IntPtr]::Zero -and -not $script:isAutoHidden) {
+    if ($script:hwnd -ne [IntPtr]::Zero -and -not $script:isAutoHidden -and $script:Config.ShowTaskbarWidget) {
         [Win32]::ForceTopmost($script:hwnd)
     }
 })
