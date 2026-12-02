@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     NetSpeedTaskbar - Windows 11 Native Network Speed Taskbar Widget
 .DESCRIPTION
@@ -6217,12 +6217,13 @@ function Apply-UnifiedTheme([string]$themeMode) {
     } catch { $micaActive = $false }
     $ctx.MicaActive = $micaActive
 
-    # Windows Accent Color (for selection & focus)
+    # Windows Accent Color (for selection & focus) — use $brushConverter so ResourceDictionary gets raw SolidColorBrush (never PSObject-wrapped)
     $accentHex = try { [Win32]::GetWindowsAccentHex($isDark) } catch { if ($isDark) { '#60CDFF' } else { '#0067C0' } }
-    $accentCol = [System.Windows.Media.ColorConverter]::ConvertFromString($accentHex)
-    $accentBrush = New-Object System.Windows.Media.SolidColorBrush($accentCol)
-    $accentTint  = New-Object System.Windows.Media.SolidColorBrush([System.Windows.Media.Color]::FromArgb(0x22, $accentCol.R, $accentCol.G, $accentCol.B))
-    $accentPress = New-Object System.Windows.Media.SolidColorBrush([System.Windows.Media.Color]::FromArgb(0x36, $accentCol.R, $accentCol.G, $accentCol.B))
+    $hexBody   = $accentHex.TrimStart('#')
+    if ($hexBody.Length -ne 6) { $hexBody = if ($isDark) { '60CDFF' } else { '0067C0' } }
+    $accentBrush = $brushConverter.ConvertFromString("#FF$hexBody")
+    $accentTint  = $brushConverter.ConvertFromString("#22$hexBody")
+    $accentPress = $brushConverter.ConvertFromString("#36$hexBody")
 
     $res = $ctx.Win.Resources
     $res['AccentBrush'] = $accentBrush
@@ -6322,45 +6323,126 @@ function Show-UnifiedDashboardWindow {
     $unifiedXaml = @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:sys="clr-namespace:System;assembly=mscorlib"
         Title="NetSpeedTaskbar"
-        Width="980" Height="660"
-        MinWidth="820" MinHeight="540"
+        Width="1040" Height="700"
+        MinWidth="900" MinHeight="600"
         WindowStartupLocation="CenterScreen"
         Background="{DynamicResource BgRoot}"
         Foreground="{DynamicResource FgPrimary}"
-        FontFamily="Segoe UI Variable Text, Segoe UI"
-        SnapsToDevicePixels="True">
+        FontFamily="Segoe UI Variable Text, Segoe UI Variable, Segoe UI"
+        SnapsToDevicePixels="True"
+        UseLayoutRounding="True"
+        TextOptions.TextFormattingMode="Display">
     <Window.Resources>
-        <SolidColorBrush x:Key="BgRoot"      Color="#181818"/>
-        <SolidColorBrush x:Key="BgSidebar"   Color="#141414"/>
-        <SolidColorBrush x:Key="BgCard"      Color="#222222"/>
-        <SolidColorBrush x:Key="BgCardAlt"   Color="#1C1C1C"/>
-        <SolidColorBrush x:Key="BgInput"     Color="#141414"/>
-        <SolidColorBrush x:Key="BdSubtle"    Color="#24FFFFFF"/>
-        <SolidColorBrush x:Key="FgPrimary"   Color="#F3F3F3"/>
-        <SolidColorBrush x:Key="FgSecondary" Color="#A6B7C9"/>
-        <SolidColorBrush x:Key="FgMuted"     Color="#76889B"/>
-        <SolidColorBrush x:Key="NavHover"    Color="#1AFFFFFF"/>
-        <SolidColorBrush x:Key="NavActive"   Color="#2660CDFF"/>
+        <!-- Design System Tokens: Colors & Brushes (updated dynamically by Apply-UnifiedTheme) -->
+        <SolidColorBrush x:Key="BgRoot"        Color="#202020"/>
+        <SolidColorBrush x:Key="BgHeader"      Color="#202020"/>
+        <SolidColorBrush x:Key="BgSidebar"     Color="#191919"/>
+        <SolidColorBrush x:Key="BgCard"        Color="#2B2B2B"/>
+        <SolidColorBrush x:Key="BgCardAlt"     Color="#222222"/>
+        <SolidColorBrush x:Key="BgInput"       Color="#1C1C1C"/>
+        <SolidColorBrush x:Key="BdSubtle"      Color="#19FFFFFF"/>
+        <SolidColorBrush x:Key="BdStrong"      Color="#2EFFFFFF"/>
+        <SolidColorBrush x:Key="GridLineBrush" Color="#14FFFFFF"/>
+        <SolidColorBrush x:Key="FgPrimary"     Color="#F3F3F3"/>
+        <SolidColorBrush x:Key="FgSecondary"   Color="#C5C9CE"/>
+        <SolidColorBrush x:Key="FgMuted"       Color="#8E959E"/>
+        <SolidColorBrush x:Key="NavHover"      Color="#12FFFFFF"/>
+        <SolidColorBrush x:Key="NavPress"      Color="#0BFFFFFF"/>
+        <SolidColorBrush x:Key="NavActive"     Color="#16FFFFFF"/>
+        <SolidColorBrush x:Key="BtnHover"      Color="#20FFFFFF"/>
+        <SolidColorBrush x:Key="BtnPress"      Color="#12FFFFFF"/>
+        <SolidColorBrush x:Key="AccentBrush"   Color="#60CDFF"/>
+        <SolidColorBrush x:Key="AccentTint"    Color="#2260CDFF"/>
+        <SolidColorBrush x:Key="AccentPress"   Color="#3660CDFF"/>
+        <SolidColorBrush x:Key="StatusMint"    Color="#38E1B0"/>
+        <SolidColorBrush x:Key="StatusAmber"   Color="#FFA447"/>
+        <SolidColorBrush x:Key="StatusRed"     Color="#FF6B7A"/>
 
+        <!-- Corner Radii & Type Ramp -->
+        <CornerRadius x:Key="CardRadius">8</CornerRadius>
+        <CornerRadius x:Key="ControlRadius">4</CornerRadius>
+        <sys:Double x:Key="TypeCaption">11</sys:Double>
+        <sys:Double x:Key="TypeBody">12</sys:Double>
+        <sys:Double x:Key="TypeSubtitle">14</sys:Double>
+        <sys:Double x:Key="TypeTitle">20</sys:Double>
+        <sys:Double x:Key="TypeKpi">28</sys:Double>
+
+        <!-- Accessible Keyboard Focus Ring -->
+        <Style x:Key="FluentFocusVisual">
+            <Setter Property="Control.Template">
+                <Setter.Value>
+                    <ControlTemplate>
+                        <Border BorderBrush="{DynamicResource AccentBrush}" BorderThickness="2" CornerRadius="5" Margin="-2"/>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Section Title -->
+        <Style x:Key="SectionTitle" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="{StaticResource TypeSubtitle}"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Foreground" Value="{DynamicResource FgPrimary}"/>
+        </Style>
+
+        <!-- Card & KPI Card -->
+        <Style x:Key="CardBorder" TargetType="Border">
+            <Setter Property="Background" Value="{DynamicResource BgCard}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource BdSubtle}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="{StaticResource CardRadius}"/>
+            <Setter Property="Padding" Value="16,12"/>
+        </Style>
+
+        <Style x:Key="KpiCard" TargetType="Border" BasedOn="{StaticResource CardBorder}">
+            <Setter Property="Padding" Value="16,12"/>
+        </Style>
+
+        <!-- Chip Badge -->
+        <Style x:Key="ChipBadge" TargetType="Border">
+            <Setter Property="CornerRadius" Value="12"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="10,4"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+
+        <!-- Sidebar NavItem (with 3px left accent pill & 150ms hover/press opacity transition) -->
         <Style x:Key="NavBtn" TargetType="Button">
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="Foreground" Value="{DynamicResource FgSecondary}"/>
             <Setter Property="BorderThickness" Value="0"/>
-            <Setter Property="HorizontalContentAlignment" Value="Left"/>
-            <Setter Property="Padding" Value="12,8"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="Padding" Value="8,8"/>
             <Setter Property="Margin" Value="8,2"/>
-            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="FontSize" Value="{StaticResource TypeBody}"/>
             <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FluentFocusVisual}"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border Name="Bd" Background="{TemplateBinding Background}" CornerRadius="6" Padding="{TemplateBinding Padding}">
-                            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
-                        </Border>
+                        <Grid>
+                            <Border Name="HoverLayer" Background="{DynamicResource NavHover}" CornerRadius="{StaticResource ControlRadius}" Opacity="0"/>
+                            <Border Name="Bd" Background="{TemplateBinding Background}" CornerRadius="{StaticResource ControlRadius}" Padding="{TemplateBinding Padding}">
+                                <Grid>
+                                    <Border Name="ActivePill" Width="3" Height="16" CornerRadius="1.5" Background="{DynamicResource AccentBrush}" HorizontalAlignment="Left" VerticalAlignment="Center" Visibility="Collapsed"/>
+                                    <ContentPresenter Margin="8,0,0,0" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
+                                </Grid>
+                            </Border>
+                        </Grid>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource NavHover}"/>
+                                <Trigger.EnterActions>
+                                    <BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="HoverLayer" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.15"/></Storyboard></BeginStoryboard>
+                                </Trigger.EnterActions>
+                                <Trigger.ExitActions>
+                                    <BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="HoverLayer" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.15"/></Storyboard></BeginStoryboard>
+                                </Trigger.ExitActions>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="HoverLayer" Property="Background" Value="{DynamicResource NavPress}"/>
+                                <Setter TargetName="HoverLayer" Property="Opacity" Value="1"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -6368,18 +6450,157 @@ function Show-UnifiedDashboardWindow {
             </Setter>
         </Style>
 
+        <!-- IconButton (34x34 Fluent icon trigger) -->
+        <Style x:Key="IconButton" TargetType="Button">
+            <Setter Property="Width" Value="34"/>
+            <Setter Property="Height" Value="34"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{DynamicResource FgPrimary}"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="FontFamily" Value="Segoe Fluent Icons, Segoe MDL2 Assets"/>
+            <Setter Property="FontSize" Value="14"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FluentFocusVisual}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Grid>
+                            <Border Name="HoverLayer" Background="{DynamicResource NavHover}" BorderBrush="{DynamicResource BdSubtle}" BorderThickness="1" CornerRadius="{StaticResource ControlRadius}" Opacity="0"/>
+                            <Border Name="Bd" Background="{TemplateBinding Background}" CornerRadius="{StaticResource ControlRadius}">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Trigger.EnterActions>
+                                    <BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="HoverLayer" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.15"/></Storyboard></BeginStoryboard>
+                                </Trigger.EnterActions>
+                                <Trigger.ExitActions>
+                                    <BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="HoverLayer" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.15"/></Storyboard></BeginStoryboard>
+                                </Trigger.ExitActions>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="HoverLayer" Property="Background" Value="{DynamicResource BtnPress}"/>
+                                <Setter TargetName="HoverLayer" Property="Opacity" Value="1"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Standard Fluent Button -->
         <Style x:Key="FluentBtn" TargetType="Button">
             <Setter Property="Background" Value="{DynamicResource BgCard}"/>
             <Setter Property="Foreground" Value="{DynamicResource FgPrimary}"/>
             <Setter Property="BorderBrush" Value="{DynamicResource BdSubtle}"/>
             <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="Padding" Value="11,5"/>
-            <Setter Property="FontSize" Value="11.5"/>
+            <Setter Property="Padding" Value="12,6"/>
+            <Setter Property="FontSize" Value="{StaticResource TypeBody}"/>
             <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FluentFocusVisual}"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                        <Grid>
+                            <Border Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="{StaticResource ControlRadius}"/>
+                            <Border Name="HoverLayer" Background="{DynamicResource BtnHover}" CornerRadius="{StaticResource ControlRadius}" Opacity="0"/>
+                            <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Trigger.EnterActions>
+                                    <BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="HoverLayer" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.15"/></Storyboard></BeginStoryboard>
+                                </Trigger.EnterActions>
+                                <Trigger.ExitActions>
+                                    <BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="HoverLayer" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.15"/></Storyboard></BeginStoryboard>
+                                </Trigger.ExitActions>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="HoverLayer" Property="Background" Value="{DynamicResource BtnPress}"/>
+                                <Setter TargetName="HoverLayer" Property="Opacity" Value="1"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Primary Accent Button (uses Windows Accent Color) -->
+        <Style x:Key="AccentBtn" TargetType="Button" BasedOn="{StaticResource FluentBtn}">
+            <Setter Property="Background" Value="{DynamicResource AccentBrush}"/>
+            <Setter Property="Foreground" Value="#FFFFFF"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+        </Style>
+
+        <!-- Compact Chip Button (for 1m / 5m / 1h time range) -->
+        <Style x:Key="ChipBtn" TargetType="Button" BasedOn="{StaticResource FluentBtn}">
+            <Setter Property="Padding" Value="10,3"/>
+            <Setter Property="FontSize" Value="{StaticResource TypeCaption}"/>
+            <Setter Property="Background" Value="Transparent"/>
+        </Style>
+
+        <!-- Input Box -->
+        <Style x:Key="InputBox" TargetType="TextBox">
+            <Setter Property="Background" Value="{DynamicResource BgInput}"/>
+            <Setter Property="Foreground" Value="{DynamicResource FgPrimary}"/>
+            <Setter Property="CaretBrush" Value="{DynamicResource FgPrimary}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource BdSubtle}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="8,5"/>
+            <Setter Property="FontSize" Value="{StaticResource TypeBody}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TextBox">
+                        <Border Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="{StaticResource ControlRadius}">
+                            <ScrollViewer x:Name="PART_ContentHost" Margin="2"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Sleek Fluent ProgressBar -->
+        <Style TargetType="ProgressBar">
+            <Setter Property="Height" Value="6"/>
+            <Setter Property="Background" Value="{DynamicResource BdSubtle}"/>
+            <Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ProgressBar">
+                        <Grid x:Name="PART_Track">
+                            <Border Background="{TemplateBinding Background}" CornerRadius="3"/>
+                            <Border x:Name="PART_Indicator" HorizontalAlignment="Left" Background="{TemplateBinding Foreground}" CornerRadius="3"/>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Subtle Link Button -->
+        <Style x:Key="LinkBtn" TargetType="Button">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="FontSize" Value="{StaticResource TypeBody}"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FluentFocusVisual}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border Name="Bd" Background="Transparent" CornerRadius="{StaticResource ControlRadius}" Padding="6,3">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
@@ -6391,44 +6612,16 @@ function Show-UnifiedDashboardWindow {
                 </Setter.Value>
             </Setter>
         </Style>
-
-        <Style x:Key="AccentBtn" TargetType="Button" BasedOn="{StaticResource FluentBtn}">
-            <Setter Property="Background" Value="#2563EB"/>
-            <Setter Property="Foreground" Value="#FFFFFF"/>
-            <Setter Property="BorderBrush" Value="#60CDFF"/>
-        </Style>
-
-        <Style x:Key="CardBorder" TargetType="Border">
-            <Setter Property="Background" Value="{DynamicResource BgCard}"/>
-            <Setter Property="BorderBrush" Value="{DynamicResource BdSubtle}"/>
-            <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="CornerRadius" Value="8"/>
-            <Setter Property="Padding" Value="13,10"/>
-        </Style>
-
-        <Style x:Key="InputBox" TargetType="TextBox">
-            <Setter Property="Background" Value="{DynamicResource BgInput}"/>
-            <Setter Property="Foreground" Value="{DynamicResource FgPrimary}"/>
-            <Setter Property="CaretBrush" Value="{DynamicResource FgPrimary}"/>
-            <Setter Property="BorderBrush" Value="{DynamicResource BdSubtle}"/>
-            <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="Padding" Value="7,4"/>
-            <Setter Property="FontSize" Value="12"/>
-        </Style>
     </Window.Resources>
 
     <Grid>
         <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="206"/>
+            <ColumnDefinition Name="SidebarCol" Width="224"/>
             <ColumnDefinition Width="*"/>
         </Grid.ColumnDefinitions>
-        <Grid.RowDefinitions>
-            <RowDefinition Height="*"/>
-            <RowDefinition Height="28"/>
-        </Grid.RowDefinitions>
 
         <!-- PERSISTENT LEFT NAVIGATION SIDEBAR -->
-        <Border Grid.Column="0" Grid.Row="0" Background="{DynamicResource BgSidebar}" BorderBrush="{DynamicResource BdSubtle}" BorderThickness="0,0,1,0">
+        <Border Grid.Column="0" Background="{DynamicResource BgSidebar}" BorderBrush="{DynamicResource BdSubtle}" BorderThickness="0,0,1,0">
             <Grid>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
@@ -6436,125 +6629,371 @@ function Show-UnifiedDashboardWindow {
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
 
-                <StackPanel Grid.Row="0" Margin="16,16,14,12">
-                    <TextBlock Text="NetSpeedTaskbar" FontSize="15.5" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}"/>
-                    <TextBlock Text="Network Monitor &amp; Diagnostics" FontSize="10" Foreground="{DynamicResource FgMuted}" Margin="0,2,0,0"/>
-                </StackPanel>
+                <!-- Brand + Collapse Toggle -->
+                <Grid Grid.Row="0" Margin="10,12,10,8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Button Name="BtnSidebarToggle" Grid.Column="0" Content="&#xE700;" Style="{StaticResource IconButton}" ToolTip="Collapse or expand navigation" AutomationProperties.Name="Toggle navigation sidebar"/>
+                    <StackPanel Name="SideBrandPanel" Grid.Column="1" Margin="8,0,0,0" VerticalAlignment="Center">
+                        <TextBlock Text="NetSpeedTaskbar" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}" TextTrimming="CharacterEllipsis"/>
+                        <TextBlock Text="Network Monitor" FontSize="11" Foreground="{DynamicResource FgMuted}" TextTrimming="CharacterEllipsis"/>
+                    </StackPanel>
+                </Grid>
 
+                <!-- Grouped Navigation Items with Segoe Fluent Icons -->
                 <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
-                    <StackPanel>
-                        <Button Name="NavOverview"     Content="Overview"          Style="{StaticResource NavBtn}"/>
-                        <Button Name="NavDiagnostics"  Content="Diagnostics"       Style="{StaticResource NavBtn}"/>
-                        <Button Name="NavTraffic"      Content="Traffic Analytics" Style="{StaticResource NavBtn}"/>
-                        <Button Name="NavConnections"  Content="Connections"       Style="{StaticResource NavBtn}"/>
-                        <Button Name="NavAdapters"     Content="Wi-Fi &amp; Adapters" Style="{StaticResource NavBtn}"/>
-                        <Button Name="NavDevices"      Content="Devices on Network" Style="{StaticResource NavBtn}"/>
-                        <Button Name="NavEvents"       Content="Event History"     Style="{StaticResource NavBtn}"/>
-                        <Rectangle Height="1" Fill="{DynamicResource BdSubtle}" Margin="14,6"/>
-                        <Button Name="NavAlerts"       Content="Alerts"            Style="{StaticResource NavBtn}"/>
-                        <Button Name="NavSettings"     Content="Settings"          Style="{StaticResource NavBtn}"/>
-                        <Button Name="NavAbout"        Content="About"             Style="{StaticResource NavBtn}"/>
+                    <StackPanel Margin="0,4,0,8">
+                        <TextBlock Name="NavGrpMonitor" Text="MONITOR" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource FgMuted}" Margin="18,6,12,4"/>
+                        <Button Name="NavOverview" Style="{StaticResource NavBtn}" ToolTip="Overview" AutomationProperties.Name="Overview">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="&#xE80F;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" Width="22" VerticalAlignment="Center"/>
+                                <TextBlock Name="NavLblOverview" Text="Overview" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                        <Button Name="NavTraffic" Style="{StaticResource NavBtn}" ToolTip="Traffic Analytics" AutomationProperties.Name="Traffic Analytics">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="&#xE9D2;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" Width="22" VerticalAlignment="Center"/>
+                                <TextBlock Name="NavLblTraffic" Text="Traffic Analytics" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                        <Button Name="NavEvents" Style="{StaticResource NavBtn}" ToolTip="Event History" AutomationProperties.Name="Event History">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="&#xE81C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" Width="22" VerticalAlignment="Center"/>
+                                <TextBlock Name="NavLblEvents" Text="Event History" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+
+                        <TextBlock Name="NavGrpNetwork" Text="NETWORK" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource FgMuted}" Margin="18,12,12,4"/>
+                        <Button Name="NavDiagnostics" Style="{StaticResource NavBtn}" ToolTip="Diagnostics" AutomationProperties.Name="Diagnostics">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="&#xE9D9;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" Width="22" VerticalAlignment="Center"/>
+                                <TextBlock Name="NavLblDiagnostics" Text="Diagnostics" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                        <Button Name="NavConnections" Style="{StaticResource NavBtn}" ToolTip="Connections" AutomationProperties.Name="Connections">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="&#xE839;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" Width="22" VerticalAlignment="Center"/>
+                                <TextBlock Name="NavLblConnections" Text="Connections" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                        <Button Name="NavAdapters" Style="{StaticResource NavBtn}" ToolTip="Wi-Fi &amp; Adapters" AutomationProperties.Name="Wi-Fi and Adapters">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="&#xE701;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" Width="22" VerticalAlignment="Center"/>
+                                <TextBlock Name="NavLblAdapters" Text="Wi-Fi &amp; Adapters" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                        <Button Name="NavDevices" Style="{StaticResource NavBtn}" ToolTip="Devices on Network" AutomationProperties.Name="Devices on Network">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="&#xE977;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" Width="22" VerticalAlignment="Center"/>
+                                <TextBlock Name="NavLblDevices" Text="Devices on Network" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+
+                        <TextBlock Name="NavGrpSystem" Text="SYSTEM" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource FgMuted}" Margin="18,12,12,4"/>
+                        <Button Name="NavAlerts" Style="{StaticResource NavBtn}" ToolTip="Alerts" AutomationProperties.Name="Alerts">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="&#xEA8F;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" Width="22" VerticalAlignment="Center"/>
+                                <TextBlock Name="NavLblAlerts" Text="Alerts" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                        <Button Name="NavSettings" Style="{StaticResource NavBtn}" ToolTip="Settings" AutomationProperties.Name="Settings">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="&#xE713;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" Width="22" VerticalAlignment="Center"/>
+                                <TextBlock Name="NavLblSettings" Text="Settings" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                        <Button Name="NavAbout" Style="{StaticResource NavBtn}" ToolTip="About" AutomationProperties.Name="About">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="&#xE946;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" Width="22" VerticalAlignment="Center"/>
+                                <TextBlock Name="NavLblAbout" Text="About" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
                     </StackPanel>
                 </ScrollViewer>
 
-                <Border Grid.Row="2" Margin="10,8,10,10" Background="{DynamicResource BgCard}" BorderBrush="{DynamicResource BdSubtle}" BorderThickness="1" CornerRadius="6" Padding="10,7">
-                    <StackPanel>
-                        <TextBlock Name="SideAdapterLbl" Text="Checking adapter..." FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}" TextTrimming="CharacterEllipsis"/>
-                        <TextBlock Name="SideSpeedLbl"   Text="0.0 KB/s / 0.0 KB/s" FontSize="10" Foreground="{DynamicResource FgSecondary}" Typography.NumeralAlignment="Tabular" Margin="0,2,0,0"/>
-                    </StackPanel>
+                <!-- Sidebar Footer: Single Source of Truth for Active Adapter & Live Speeds -->
+                <Border Name="SideFooterCard" Grid.Row="2" Margin="8,8,8,10" Background="{DynamicResource BgCard}" BorderBrush="{DynamicResource BdSubtle}" BorderThickness="1" CornerRadius="{StaticResource CardRadius}" Padding="10,8">
+                    <Grid>
+                        <StackPanel Name="SideFooterExpanded">
+                            <StackPanel Orientation="Horizontal">
+                                <Ellipse Name="SideFooterDot" Width="7" Height="7" Fill="{DynamicResource StatusMint}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                <TextBlock Name="SideAdapterLbl" Text="Checking adapter..." FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}" TextTrimming="CharacterEllipsis"/>
+                            </StackPanel>
+                            <TextBlock Name="SideSpeedLbl" Text="0.0 KB/s / 0.0 KB/s" FontSize="11" Foreground="{DynamicResource FgSecondary}" Typography.NumeralAlignment="Tabular" Margin="0,4,0,0"/>
+                        </StackPanel>
+                        <TextBlock Name="SideFooterCompactIcon" Text="&#xE839;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" Foreground="{DynamicResource StatusMint}" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
+                    </Grid>
                 </Border>
             </Grid>
         </Border>
 
         <!-- MAIN CONTENT AREA (HEADER + DYNAMIC PAGE HOST) -->
-        <Grid Grid.Column="1" Grid.Row="0">
+        <Grid Grid.Column="1">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="*"/>
             </Grid.RowDefinitions>
 
             <!-- CONSISTENT TOP HEADER -->
-            <Border Grid.Row="0" Background="{DynamicResource BgRoot}" BorderBrush="{DynamicResource BdSubtle}" BorderThickness="0,0,0,1" Padding="20,13">
+            <Border Grid.Row="0" Background="{DynamicResource BgHeader}" BorderBrush="{DynamicResource BdSubtle}" BorderThickness="0,0,0,1" Padding="24,14">
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
-                    <StackPanel Grid.Column="0">
-                        <TextBlock Name="HdrPageTitle"    Text="Overview" FontSize="18" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}"/>
-                        <TextBlock Name="HdrPageSubtitle" Text="Live network throughput, latency, and bandwidth summary" FontSize="11" Foreground="{DynamicResource FgMuted}" Margin="0,1,0,0"/>
+                    <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                        <TextBlock Name="HdrPageTitle"    Text="Overview" FontSize="{StaticResource TypeTitle}" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}"/>
+                        <TextBlock Name="HdrPageSubtitle" Text="Live network throughput, latency, and bandwidth summary" FontSize="{StaticResource TypeBody}" Foreground="{DynamicResource FgMuted}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
                     </StackPanel>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                        <Border Name="HdrStatusPill" Background="#2638E1B0" BorderBrush="#8038E1B0" BorderThickness="1" CornerRadius="10" Padding="10,3" Margin="0,0,10,0">
-                            <TextBlock Name="HdrStatusText" Text="Healthy" FontSize="11" FontWeight="SemiBold" Foreground="#38E1B0"/>
+                        <Border Name="HdrStatusPill" Style="{StaticResource ChipBadge}" Background="#1F38E1B0" BorderBrush="#6638E1B0" Margin="0,0,8,0">
+                            <StackPanel Orientation="Horizontal">
+                                <Ellipse Name="HdrStatusDot" Width="7" Height="7" Fill="{DynamicResource StatusMint}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                <TextBlock Name="HdrStatusText" Text="Healthy" FontSize="{StaticResource TypeCaption}" FontWeight="SemiBold" Foreground="{DynamicResource StatusMint}"/>
+                            </StackPanel>
                         </Border>
-                        <Button Name="BtnThemeToggle" Content="Light Mode" Style="{StaticResource FluentBtn}"/>
+                        <Button Name="BtnThemeToggle" Content="&#xE770;" Style="{StaticResource IconButton}" ToolTip="Theme: Follow System" AutomationProperties.Name="Switch theme"/>
                     </StackPanel>
                 </Grid>
             </Border>
 
-            <!-- DYNAMIC CONTENT PAGES -->
-            <Grid Grid.Row="1" Margin="18,14">
+            <!-- DYNAMIC CONTENT PAGES (animated on switch via PageHostTransform) -->
+            <Grid Name="PageHostGrid" Grid.Row="1" Margin="24,16">
+                <Grid.RenderTransform>
+                    <TranslateTransform x:Name="PageHostTransform" Y="0"/>
+                </Grid.RenderTransform>
 
                 <!-- 1. OVERVIEW PAGE -->
                 <ScrollViewer Name="PageOverview" VerticalScrollBarVisibility="Auto" Visibility="Visible">
                     <StackPanel>
-                        <Grid Margin="0,0,0,12">
+                        <!-- KPI Row: 28px Tabular Numerals + Mini Sparklines + Status Dots -->
+                        <Grid Margin="0,0,0,16">
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="*"/><ColumnDefinition Width="12"/>
+                                <ColumnDefinition Width="*"/><ColumnDefinition Width="12"/>
+                                <ColumnDefinition Width="*"/><ColumnDefinition Width="12"/>
+                                <ColumnDefinition Width="*"/>
                             </Grid.ColumnDefinitions>
-                            <Border Grid.Column="0" Style="{StaticResource CardBorder}" Margin="0,0,8,0">
+
+                            <!-- KPI 1: Download -->
+                            <Border Grid.Column="0" Style="{StaticResource KpiCard}">
                                 <StackPanel>
-                                    <TextBlock Text="DOWNLOAD" FontSize="9.5" Foreground="{DynamicResource FgMuted}" FontWeight="SemiBold"/>
-                                    <TextBlock Name="OvDown" Text="0.0 KB/s" FontSize="18" FontWeight="SemiBold" Foreground="#38E1B0" Typography.NumeralAlignment="Tabular" Margin="0,3,0,0"/>
-                                    <TextBlock Name="OvToday" Text="Today: 0 B" FontSize="10" Foreground="{DynamicResource FgSecondary}" Margin="0,2,0,0"/>
+                                    <Grid>
+                                        <TextBlock Text="DOWNLOAD" FontSize="{StaticResource TypeCaption}" Foreground="{DynamicResource FgMuted}" FontWeight="SemiBold"/>
+                                        <Ellipse Width="7" Height="7" Fill="{DynamicResource StatusMint}" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                    </Grid>
+                                    <TextBlock Name="OvDown" Text="0.0 KB/s" FontSize="{StaticResource TypeKpi}" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}" Typography.NumeralAlignment="Tabular" Margin="0,4,0,2" TextTrimming="CharacterEllipsis"/>
+                                    <Canvas Name="OvSparkDownCanvas" Height="22" ClipToBounds="True" Margin="0,2,0,4">
+                                        <Polyline Name="OvSparkDown" Stroke="{DynamicResource StatusMint}" StrokeThickness="1.6"/>
+                                    </Canvas>
+                                    <TextBlock Name="OvToday" Text="Today: 0 B" FontSize="{StaticResource TypeCaption}" Foreground="{DynamicResource FgSecondary}" Typography.NumeralAlignment="Tabular"/>
                                 </StackPanel>
                             </Border>
-                            <Border Grid.Column="1" Style="{StaticResource CardBorder}" Margin="0,0,8,0">
+
+                            <!-- KPI 2: Upload -->
+                            <Border Grid.Column="2" Style="{StaticResource KpiCard}">
                                 <StackPanel>
-                                    <TextBlock Text="UPLOAD" FontSize="9.5" Foreground="{DynamicResource FgMuted}" FontWeight="SemiBold"/>
-                                    <TextBlock Name="OvUp" Text="0.0 KB/s" FontSize="18" FontWeight="SemiBold" Foreground="#FFA447" Typography.NumeralAlignment="Tabular" Margin="0,3,0,0"/>
-                                    <TextBlock Name="OvMonth" Text="Month: 0 B" FontSize="10" Foreground="{DynamicResource FgSecondary}" Margin="0,2,0,0"/>
+                                    <Grid>
+                                        <TextBlock Text="UPLOAD" FontSize="{StaticResource TypeCaption}" Foreground="{DynamicResource FgMuted}" FontWeight="SemiBold"/>
+                                        <Ellipse Width="7" Height="7" Fill="{DynamicResource StatusAmber}" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                    </Grid>
+                                    <TextBlock Name="OvUp" Text="0.0 KB/s" FontSize="{StaticResource TypeKpi}" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}" Typography.NumeralAlignment="Tabular" Margin="0,4,0,2" TextTrimming="CharacterEllipsis"/>
+                                    <Canvas Name="OvSparkUpCanvas" Height="22" ClipToBounds="True" Margin="0,2,0,4">
+                                        <Polyline Name="OvSparkUp" Stroke="{DynamicResource StatusAmber}" StrokeThickness="1.6"/>
+                                    </Canvas>
+                                    <TextBlock Name="OvMonth" Text="Month: 0 B" FontSize="{StaticResource TypeCaption}" Foreground="{DynamicResource FgSecondary}" Typography.NumeralAlignment="Tabular"/>
                                 </StackPanel>
                             </Border>
-                            <Border Grid.Column="2" Style="{StaticResource CardBorder}" Margin="0,0,8,0">
+
+                            <!-- KPI 3: Latency & Loss -->
+                            <Border Grid.Column="4" Style="{StaticResource KpiCard}">
                                 <StackPanel>
-                                    <TextBlock Text="LATENCY &amp; LOSS" FontSize="9.5" Foreground="{DynamicResource FgMuted}" FontWeight="SemiBold"/>
-                                    <TextBlock Name="OvPing" Text="-- ms" FontSize="18" FontWeight="SemiBold" Foreground="#60CDFF" Typography.NumeralAlignment="Tabular" Margin="0,3,0,0"/>
-                                    <TextBlock Name="OvLoss" Text="Loss: 0%  |  Jitter: --" FontSize="10" Foreground="{DynamicResource FgSecondary}" Margin="0,2,0,0"/>
+                                    <Grid>
+                                        <TextBlock Text="LATENCY &amp; LOSS" FontSize="{StaticResource TypeCaption}" Foreground="{DynamicResource FgMuted}" FontWeight="SemiBold"/>
+                                        <Ellipse Name="OvPingDot" Width="7" Height="7" Fill="{DynamicResource StatusMint}" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                    </Grid>
+                                    <TextBlock Name="OvPing" Text="-- ms" FontSize="{StaticResource TypeKpi}" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}" Typography.NumeralAlignment="Tabular" Margin="0,4,0,2"/>
+                                    <Canvas Name="OvSparkPingCanvas" Height="22" ClipToBounds="True" Margin="0,2,0,4">
+                                        <Polyline Name="OvSparkPing" Stroke="{DynamicResource AccentBrush}" StrokeThickness="1.6"/>
+                                    </Canvas>
+                                    <TextBlock Name="OvLoss" Text="Loss: 0%  |  Jitter: --" FontSize="{StaticResource TypeCaption}" Foreground="{DynamicResource FgSecondary}" Typography.NumeralAlignment="Tabular" TextTrimming="CharacterEllipsis"/>
                                 </StackPanel>
                             </Border>
-                            <Border Grid.Column="3" Style="{StaticResource CardBorder}">
+
+                            <!-- KPI 4: Quality Score -->
+                            <Border Grid.Column="6" Style="{StaticResource KpiCard}">
                                 <StackPanel>
-                                    <TextBlock Text="QUALITY SCORE" FontSize="9.5" Foreground="{DynamicResource FgMuted}" FontWeight="SemiBold"/>
-                                    <TextBlock Name="OvQuality" Text="--/100" FontSize="18" FontWeight="SemiBold" Foreground="#38E1B0" Typography.NumeralAlignment="Tabular" Margin="0,3,0,0"/>
-                                    <TextBlock Name="OvAdapter" Text="Adapter: --" FontSize="10" Foreground="{DynamicResource FgSecondary}" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
+                                    <Grid>
+                                        <TextBlock Text="QUALITY SCORE" FontSize="{StaticResource TypeCaption}" Foreground="{DynamicResource FgMuted}" FontWeight="SemiBold"/>
+                                        <Ellipse Name="OvQualDot" Width="7" Height="7" Fill="{DynamicResource StatusMint}" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                    </Grid>
+                                    <TextBlock Name="OvQuality" Text="--/100" FontSize="{StaticResource TypeKpi}" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}" Typography.NumeralAlignment="Tabular" Margin="0,4,0,2"/>
+                                    <Canvas Name="OvSparkQualCanvas" Height="22" ClipToBounds="True" Margin="0,2,0,4">
+                                        <Polyline Name="OvSparkQual" Stroke="{DynamicResource StatusMint}" StrokeThickness="1.6"/>
+                                    </Canvas>
+                                    <TextBlock Name="OvAdapter" Text="Adapter: --" FontSize="{StaticResource TypeCaption}" Foreground="{DynamicResource FgSecondary}" TextTrimming="CharacterEllipsis"/>
                                 </StackPanel>
                             </Border>
                         </Grid>
 
-                        <Border Style="{StaticResource CardBorder}" Margin="0,0,0,12">
+                        <!-- Real-Time Bandwidth Graph (Y-axis, gridlines, gradient fills, 1m/5m/1h chips, hover crosshair) -->
+                        <Border Style="{StaticResource CardBorder}" Margin="0,0,0,16">
                             <StackPanel>
-                                <Grid Margin="0,0,0,6">
-                                    <TextBlock Text="Real-Time Bandwidth" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}"/>
-                                    <TextBlock Name="OvGraphScale" Text="Scale: 0 - 10 KB/s" FontSize="10.5" Foreground="{DynamicResource FgMuted}" HorizontalAlignment="Right"/>
+                                <Grid Margin="0,0,0,10">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock Text="Real-Time Bandwidth" Style="{StaticResource SectionTitle}"/>
+                                        <Ellipse Width="7" Height="7" Fill="{DynamicResource StatusMint}" Margin="16,0,5,0" VerticalAlignment="Center"/>
+                                        <TextBlock Text="Download" FontSize="{StaticResource TypeCaption}" Foreground="{DynamicResource FgSecondary}" VerticalAlignment="Center"/>
+                                        <Ellipse Width="7" Height="7" Fill="{DynamicResource StatusAmber}" Margin="12,0,5,0" VerticalAlignment="Center"/>
+                                        <TextBlock Text="Upload" FontSize="{StaticResource TypeCaption}" Foreground="{DynamicResource FgSecondary}" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                        <TextBlock Name="OvGraphScale" Text="Peak: 10 KB/s" FontSize="{StaticResource TypeCaption}" Foreground="{DynamicResource FgMuted}" VerticalAlignment="Center" Margin="0,0,12,0" Typography.NumeralAlignment="Tabular"/>
+                                        <Button Name="BtnRange1m" Content="1m" Style="{StaticResource ChipBtn}" Margin="0,0,4,0" AutomationProperties.Name="Show 1 minute bandwidth range"/>
+                                        <Button Name="BtnRange5m" Content="5m" Style="{StaticResource ChipBtn}" Margin="0,0,4,0" AutomationProperties.Name="Show 5 minute bandwidth range"/>
+                                        <Button Name="BtnRange1h" Content="1h" Style="{StaticResource ChipBtn}" AutomationProperties.Name="Show 1 hour bandwidth range"/>
+                                    </StackPanel>
                                 </Grid>
-                                <Border Background="{DynamicResource BgCardAlt}" BorderBrush="{DynamicResource BdSubtle}" BorderThickness="1" CornerRadius="6" Height="165" Padding="4">
-                                    <Canvas Name="OvBwCanvas" ClipToBounds="True">
-                                        <Polygon  Name="OvBwDownArea" Fill="#2238E1B0"/>
-                                        <Polygon  Name="OvBwUpArea"   Fill="#22FFA447"/>
-                                        <Polyline Name="OvBwDownLine" Stroke="#38E1B0" StrokeThickness="2"/>
-                                        <Polyline Name="OvBwUpLine"   Stroke="#FFA447" StrokeThickness="2"/>
-                                    </Canvas>
-                                </Border>
+                                <Grid Height="180">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="64"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <!-- Y-Axis Labels -->
+                                    <Grid Grid.Column="0" Margin="0,2,8,2">
+                                        <TextBlock Name="OvYTop" Text="10 KB/s" FontSize="10" Foreground="{DynamicResource FgMuted}" HorizontalAlignment="Right" VerticalAlignment="Top" Typography.NumeralAlignment="Tabular"/>
+                                        <TextBlock Name="OvYMid" Text="5 KB/s"  FontSize="10" Foreground="{DynamicResource FgMuted}" HorizontalAlignment="Right" VerticalAlignment="Center" Typography.NumeralAlignment="Tabular"/>
+                                        <TextBlock Name="OvYBot" Text="0"       FontSize="10" Foreground="{DynamicResource FgMuted}" HorizontalAlignment="Right" VerticalAlignment="Bottom" Typography.NumeralAlignment="Tabular"/>
+                                    </Grid>
+                                    <!-- Graph Surface -->
+                                    <Border Grid.Column="1" Background="{DynamicResource BgCardAlt}" BorderBrush="{DynamicResource BdSubtle}" BorderThickness="1" CornerRadius="6" Padding="2">
+                                        <Grid>
+                                            <!-- Faint Horizontal Gridlines -->
+                                            <Grid IsHitTestVisible="False">
+                                                <Grid.RowDefinitions>
+                                                    <RowDefinition Height="*"/><RowDefinition Height="*"/><RowDefinition Height="*"/><RowDefinition Height="*"/>
+                                                </Grid.RowDefinitions>
+                                                <Border Grid.Row="0" BorderBrush="{DynamicResource GridLineBrush}" BorderThickness="0,0,0,1"/>
+                                                <Border Grid.Row="1" BorderBrush="{DynamicResource GridLineBrush}" BorderThickness="0,0,0,1"/>
+                                                <Border Grid.Row="2" BorderBrush="{DynamicResource GridLineBrush}" BorderThickness="0,0,0,1"/>
+                                            </Grid>
+                                            <Canvas Name="OvBwCanvas" Background="Transparent" ClipToBounds="True">
+                                                <Polygon Name="OvBwDownArea">
+                                                    <Polygon.Fill>
+                                                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                                            <GradientStop Color="#4438E1B0" Offset="0"/>
+                                                            <GradientStop Color="#0038E1B0" Offset="1"/>
+                                                        </LinearGradientBrush>
+                                                    </Polygon.Fill>
+                                                </Polygon>
+                                                <Polygon Name="OvBwUpArea">
+                                                    <Polygon.Fill>
+                                                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                                            <GradientStop Color="#38FFA447" Offset="0"/>
+                                                            <GradientStop Color="#00FFA447" Offset="1"/>
+                                                        </LinearGradientBrush>
+                                                    </Polygon.Fill>
+                                                </Polygon>
+                                                <Polyline Name="OvBwDownLine" Stroke="{DynamicResource StatusMint}" StrokeThickness="2" StrokeLineJoin="Round"/>
+                                                <Polyline Name="OvBwUpLine"   Stroke="{DynamicResource StatusAmber}" StrokeThickness="1.8" StrokeLineJoin="Round"/>
+                                                <!-- Hover Crosshair & Floating Tooltip -->
+                                                <Line Name="OvCrosshairLine" X1="0" X2="0" Y1="0" Y2="180" Stroke="{DynamicResource BdStrong}" StrokeThickness="1" StrokeDashArray="3,3" Visibility="Collapsed" IsHitTestVisible="False"/>
+                                                <Ellipse Name="OvCrosshairDotD" Width="7" Height="7" Fill="{DynamicResource StatusMint}" Visibility="Collapsed" IsHitTestVisible="False"/>
+                                                <Ellipse Name="OvCrosshairDotU" Width="7" Height="7" Fill="{DynamicResource StatusAmber}" Visibility="Collapsed" IsHitTestVisible="False"/>
+                                                <Border Name="OvGraphTip" Background="{DynamicResource BgCard}" BorderBrush="{DynamicResource BdStrong}" BorderThickness="1" CornerRadius="4" Padding="8,5" Visibility="Collapsed" IsHitTestVisible="False">
+                                                    <StackPanel>
+                                                        <TextBlock Name="OvGraphTipTime" Text="--:--:--" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource FgMuted}" Typography.NumeralAlignment="Tabular"/>
+                                                        <TextBlock Name="OvGraphTipDown" Text="Down: --" FontSize="11" Foreground="{DynamicResource StatusMint}" Typography.NumeralAlignment="Tabular"/>
+                                                        <TextBlock Name="OvGraphTipUp"   Text="Up: --"   FontSize="11" Foreground="{DynamicResource StatusAmber}" Typography.NumeralAlignment="Tabular"/>
+                                                    </StackPanel>
+                                                </Border>
+                                            </Canvas>
+                                        </Grid>
+                                    </Border>
+                                </Grid>
                             </StackPanel>
                         </Border>
 
+                        <!-- Lower Insights Row: 3-Layer Health | Active Connection | Data Cap -->
+                        <Grid Margin="0,0,0,16">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/><ColumnDefinition Width="12"/>
+                                <ColumnDefinition Width="*"/><ColumnDefinition Width="12"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+
+                            <!-- Card A: 3-Layer Internet Health -->
+                            <Border Grid.Column="0" Style="{StaticResource CardBorder}">
+                                <StackPanel>
+                                    <TextBlock Text="3-Layer Health" Style="{StaticResource SectionTitle}" Margin="0,0,0,10"/>
+                                    <Grid Margin="0,3">
+                                        <StackPanel Orientation="Horizontal">
+                                            <Ellipse Name="OvHlthGwDot" Width="8" Height="8" Fill="{DynamicResource StatusMint}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                            <TextBlock Text="Gateway / Router" FontSize="{StaticResource TypeBody}" Foreground="{DynamicResource FgSecondary}"/>
+                                        </StackPanel>
+                                        <TextBlock Name="OvHlthGwMs" Text="-- ms" FontSize="{StaticResource TypeBody}" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}" HorizontalAlignment="Right" Typography.NumeralAlignment="Tabular"/>
+                                    </Grid>
+                                    <Grid Margin="0,3">
+                                        <StackPanel Orientation="Horizontal">
+                                            <Ellipse Name="OvHlthNetDot" Width="8" Height="8" Fill="{DynamicResource StatusMint}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                            <TextBlock Text="Internet (External IP)" FontSize="{StaticResource TypeBody}" Foreground="{DynamicResource FgSecondary}"/>
+                                        </StackPanel>
+                                        <TextBlock Name="OvHlthNetMs" Text="-- ms" FontSize="{StaticResource TypeBody}" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}" HorizontalAlignment="Right" Typography.NumeralAlignment="Tabular"/>
+                                    </Grid>
+                                    <Grid Margin="0,3">
+                                        <StackPanel Orientation="Horizontal">
+                                            <Ellipse Name="OvHlthDnsDot" Width="8" Height="8" Fill="{DynamicResource StatusMint}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                            <TextBlock Text="DNS Resolution" FontSize="{StaticResource TypeBody}" Foreground="{DynamicResource FgSecondary}"/>
+                                        </StackPanel>
+                                        <TextBlock Name="OvHlthDnsMs" Text="-- ms" FontSize="{StaticResource TypeBody}" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}" HorizontalAlignment="Right" Typography.NumeralAlignment="Tabular"/>
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Card B: Active Connection / Wi-Fi -->
+                            <Border Grid.Column="2" Style="{StaticResource CardBorder}">
+                                <StackPanel>
+                                    <TextBlock Text="Active Connection" Style="{StaticResource SectionTitle}" Margin="0,0,0,10"/>
+                                    <Grid Margin="0,3">
+                                        <TextBlock Text="Adapter" FontSize="{StaticResource TypeBody}" Foreground="{DynamicResource FgSecondary}"/>
+                                        <TextBlock Name="OvConnName" Text="--" FontSize="{StaticResource TypeBody}" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" MaxWidth="150"/>
+                                    </Grid>
+                                    <Grid Margin="0,3">
+                                        <TextBlock Text="Link / Wi-Fi" FontSize="{StaticResource TypeBody}" Foreground="{DynamicResource FgSecondary}"/>
+                                        <TextBlock Name="OvConnLink" Text="--" FontSize="{StaticResource TypeBody}" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" MaxWidth="150"/>
+                                    </Grid>
+                                    <Grid Margin="0,3">
+                                        <TextBlock Text="Local IPv4" FontSize="{StaticResource TypeBody}" Foreground="{DynamicResource FgSecondary}"/>
+                                        <TextBlock Name="OvConnIp" Text="--" FontSize="{StaticResource TypeBody}" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}" HorizontalAlignment="Right" Typography.NumeralAlignment="Tabular"/>
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Card C: Data Cap & Usage -->
+                            <Border Grid.Column="4" Style="{StaticResource CardBorder}">
+                                <StackPanel>
+                                    <Grid Margin="0,0,0,8">
+                                        <TextBlock Text="Data Cap" Style="{StaticResource SectionTitle}"/>
+                                        <TextBlock Name="OvCapPct" Text="Unlimited" FontSize="{StaticResource TypeBody}" FontWeight="SemiBold" Foreground="{DynamicResource StatusMint}" HorizontalAlignment="Right" VerticalAlignment="Center" Typography.NumeralAlignment="Tabular"/>
+                                    </Grid>
+                                    <ProgressBar Name="OvCapBar" Maximum="100" Value="0" Height="8" Margin="0,2,0,8"/>
+                                    <TextBlock Name="OvCapDetail" Text="No data cap configured" FontSize="{StaticResource TypeBody}" Foreground="{DynamicResource FgSecondary}" Typography.NumeralAlignment="Tabular" TextTrimming="CharacterEllipsis"/>
+                                    <TextBlock Name="OvCapSub" Text="Today: 0 B  |  Month: 0 B" FontSize="{StaticResource TypeCaption}" Foreground="{DynamicResource FgMuted}" Typography.NumeralAlignment="Tabular" Margin="0,3,0,0"/>
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+
+                        <!-- Top Bandwidth-Consuming Applications -->
                         <Border Style="{StaticResource CardBorder}">
                             <StackPanel>
-                                <Grid Margin="0,0,0,6">
-                                    <TextBlock Text="Top Bandwidth-Consuming Applications (Estimated)" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}"/>
-                                    <Button Name="BtnOvGoTraffic" Content="View Full Traffic Analytics" Style="{StaticResource FluentBtn}" HorizontalAlignment="Right" Padding="8,3" FontSize="10.5"/>
+                                <Grid Margin="0,0,0,8">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock Text="Top Applications" Style="{StaticResource SectionTitle}"/>
+                                        <TextBlock Text="Estimated (this month)" FontSize="{StaticResource TypeCaption}" Foreground="{DynamicResource FgMuted}" VerticalAlignment="Center" Margin="8,1,0,0"/>
+                                    </StackPanel>
+                                    <Button Name="BtnOvGoTraffic" Content="View full analytics" Style="{StaticResource LinkBtn}" HorizontalAlignment="Right"/>
                                 </Grid>
                                 <StackPanel Name="OvTopAppsPanel"/>
                             </StackPanel>
@@ -6966,14 +7405,6 @@ function Show-UnifiedDashboardWindow {
                 </ScrollViewer>
             </Grid>
         </Grid>
-
-        <!-- BOTTOM STATUS BAR -->
-        <Border Grid.Column="0" Grid.ColumnSpan="2" Grid.Row="1" Background="{DynamicResource BgSidebar}" BorderBrush="{DynamicResource BdSubtle}" BorderThickness="0,1,0,0" Padding="14,0">
-            <Grid>
-                <TextBlock Name="StatusLeft"  Text="Adapter: Checking..." FontSize="10.5" Foreground="{DynamicResource FgSecondary}" VerticalAlignment="Center"/>
-                <TextBlock Name="StatusRight" Text="Live: -- / --  |  Ping: -- ms  |  Quality: --" FontSize="10.5" Foreground="{DynamicResource FgSecondary}" HorizontalAlignment="Right" VerticalAlignment="Center" Typography.NumeralAlignment="Tabular"/>
-            </Grid>
-        </Border>
     </Grid>
 </Window>
 "@
@@ -7014,25 +7445,59 @@ function Show-UnifiedDashboardWindow {
             Settings    = $uWin.FindName('PageSettings')
             About       = $uWin.FindName('PageAbout')
         }
-        # Header / Sidebar / Status
-        HdrPageTitle     = $uWin.FindName('HdrPageTitle')
-        HdrPageSubtitle  = $uWin.FindName('HdrPageSubtitle')
-        HdrStatusPill    = $uWin.FindName('HdrStatusPill')
-        HdrStatusText    = $uWin.FindName('HdrStatusText')
-        BtnThemeToggle   = $uWin.FindName('BtnThemeToggle')
-        SideAdapterLbl   = $uWin.FindName('SideAdapterLbl')
-        SideSpeedLbl     = $uWin.FindName('SideSpeedLbl')
-        StatusLeft       = $uWin.FindName('StatusLeft')
-        StatusRight      = $uWin.FindName('StatusRight')
+        # Header / Sidebar
+        SidebarCol            = $uWin.FindName('SidebarCol')
+        BtnSidebarToggle      = $uWin.FindName('BtnSidebarToggle')
+        SideBrandPanel        = $uWin.FindName('SideBrandPanel')
+        SideFooterCard        = $uWin.FindName('SideFooterCard')
+        SideFooterExpanded    = $uWin.FindName('SideFooterExpanded')
+        SideFooterCompactIcon = $uWin.FindName('SideFooterCompactIcon')
+        SideFooterDot         = $uWin.FindName('SideFooterDot')
+        SideAdapterLbl        = $uWin.FindName('SideAdapterLbl')
+        SideSpeedLbl          = $uWin.FindName('SideSpeedLbl')
+        NavGroupLabels        = @($uWin.FindName('NavGrpMonitor'), $uWin.FindName('NavGrpNetwork'), $uWin.FindName('NavGrpSystem'))
+        NavTextLabels         = @(
+            $uWin.FindName('NavLblOverview'), $uWin.FindName('NavLblDiagnostics'), $uWin.FindName('NavLblTraffic'),
+            $uWin.FindName('NavLblConnections'), $uWin.FindName('NavLblAdapters'), $uWin.FindName('NavLblDevices'),
+            $uWin.FindName('NavLblEvents'), $uWin.FindName('NavLblAlerts'), $uWin.FindName('NavLblSettings'), $uWin.FindName('NavLblAbout')
+        )
+        HdrPageTitle          = $uWin.FindName('HdrPageTitle')
+        HdrPageSubtitle       = $uWin.FindName('HdrPageSubtitle')
+        HdrStatusPill         = $uWin.FindName('HdrStatusPill')
+        HdrStatusDot          = $uWin.FindName('HdrStatusDot')
+        HdrStatusText         = $uWin.FindName('HdrStatusText')
+        BtnThemeToggle        = $uWin.FindName('BtnThemeToggle')
+        PageHostGrid          = $uWin.FindName('PageHostGrid')
+        PageHostTransform     = $uWin.FindName('PageHostTransform')
+        IsDarkResolved        = $true
+        MicaActive            = $false
         # Overview
-        OvDown           = $uWin.FindName('OvDown'); OvUp = $uWin.FindName('OvUp')
-        OvToday          = $uWin.FindName('OvToday'); OvMonth = $uWin.FindName('OvMonth')
-        OvPing           = $uWin.FindName('OvPing'); OvLoss = $uWin.FindName('OvLoss')
-        OvQuality        = $uWin.FindName('OvQuality'); OvAdapter = $uWin.FindName('OvAdapter')
-        OvGraphScale     = $uWin.FindName('OvGraphScale'); OvBwCanvas = $uWin.FindName('OvBwCanvas')
-        OvBwDownArea     = $uWin.FindName('OvBwDownArea'); OvBwUpArea = $uWin.FindName('OvBwUpArea')
-        OvBwDownLine     = $uWin.FindName('OvBwDownLine'); OvBwUpLine = $uWin.FindName('OvBwUpLine')
-        OvTopAppsPanel   = $uWin.FindName('OvTopAppsPanel')
+        OvDown                = $uWin.FindName('OvDown'); OvUp = $uWin.FindName('OvUp')
+        OvToday               = $uWin.FindName('OvToday'); OvMonth = $uWin.FindName('OvMonth')
+        OvPing                = $uWin.FindName('OvPing'); OvLoss = $uWin.FindName('OvLoss')
+        OvPingDot             = $uWin.FindName('OvPingDot'); OvQualDot = $uWin.FindName('OvQualDot')
+        OvQuality             = $uWin.FindName('OvQuality'); OvAdapter = $uWin.FindName('OvAdapter')
+        OvSparkDown           = $uWin.FindName('OvSparkDown'); OvSparkUp = $uWin.FindName('OvSparkUp')
+        OvSparkPing           = $uWin.FindName('OvSparkPing'); OvSparkQual = $uWin.FindName('OvSparkQual')
+        OvSparkDownCanvas     = $uWin.FindName('OvSparkDownCanvas'); OvSparkUpCanvas = $uWin.FindName('OvSparkUpCanvas')
+        OvSparkPingCanvas     = $uWin.FindName('OvSparkPingCanvas'); OvSparkQualCanvas = $uWin.FindName('OvSparkQualCanvas')
+        OvGraphScale          = $uWin.FindName('OvGraphScale'); OvBwCanvas = $uWin.FindName('OvBwCanvas')
+        OvBwDownArea          = $uWin.FindName('OvBwDownArea'); OvBwUpArea = $uWin.FindName('OvBwUpArea')
+        OvBwDownLine          = $uWin.FindName('OvBwDownLine'); OvBwUpLine = $uWin.FindName('OvBwUpLine')
+        OvYTop                = $uWin.FindName('OvYTop'); OvYMid = $uWin.FindName('OvYMid'); OvYBot = $uWin.FindName('OvYBot')
+        BtnRange1m            = $uWin.FindName('BtnRange1m'); BtnRange5m = $uWin.FindName('BtnRange5m'); BtnRange1h = $uWin.FindName('BtnRange1h')
+        OvCrosshairLine       = $uWin.FindName('OvCrosshairLine'); OvCrosshairDotD = $uWin.FindName('OvCrosshairDotD'); OvCrosshairDotU = $uWin.FindName('OvCrosshairDotU')
+        OvGraphTip            = $uWin.FindName('OvGraphTip'); OvGraphTipTime = $uWin.FindName('OvGraphTipTime')
+        OvGraphTipDown        = $uWin.FindName('OvGraphTipDown'); OvGraphTipUp = $uWin.FindName('OvGraphTipUp')
+        GraphRangeSec         = 60
+        GraphRenderedSamples  = @()
+        GraphMaxY             = 10240.0
+        OvHlthGwDot           = $uWin.FindName('OvHlthGwDot');  OvHlthGwMs  = $uWin.FindName('OvHlthGwMs')
+        OvHlthNetDot          = $uWin.FindName('OvHlthNetDot'); OvHlthNetMs = $uWin.FindName('OvHlthNetMs')
+        OvHlthDnsDot          = $uWin.FindName('OvHlthDnsDot'); OvHlthDnsMs = $uWin.FindName('OvHlthDnsMs')
+        OvConnName            = $uWin.FindName('OvConnName'); OvConnLink = $uWin.FindName('OvConnLink'); OvConnIp = $uWin.FindName('OvConnIp')
+        OvCapPct              = $uWin.FindName('OvCapPct'); OvCapBar = $uWin.FindName('OvCapBar'); OvCapDetail = $uWin.FindName('OvCapDetail'); OvCapSub = $uWin.FindName('OvCapSub')
+        OvTopAppsPanel        = $uWin.FindName('OvTopAppsPanel')
         # Diagnostics
         TxtTraceTarget   = $uWin.FindName('TxtTraceTarget')
         BtnDiagCancel    = $uWin.FindName('BtnDiagCancel')
@@ -7078,6 +7543,42 @@ function Show-UnifiedDashboardWindow {
     }
 
     $script:dashCtx.AbConfigDir.Text = "Config Path: $configDir"
+
+    # Restore saved window geometry safely within virtual screen bounds
+    try {
+        if ($script:Config.DashboardWidth  -ge 900) { $uWin.Width  = [double]$script:Config.DashboardWidth }
+        if ($script:Config.DashboardHeight -ge 600) { $uWin.Height = [double]$script:Config.DashboardHeight }
+        $vL = [System.Windows.SystemParameters]::VirtualScreenLeft
+        $vT = [System.Windows.SystemParameters]::VirtualScreenTop
+        $vW = [System.Windows.SystemParameters]::VirtualScreenWidth
+        $vH = [System.Windows.SystemParameters]::VirtualScreenHeight
+        if ([double]$script:Config.DashboardLeft -ge ($vL - 40) -and [double]$script:Config.DashboardLeft -le ($vL + $vW - 120) -and
+            [double]$script:Config.DashboardTop  -ge ($vT - 10) -and [double]$script:Config.DashboardTop  -le ($vT + $vH - 120)) {
+            $uWin.WindowStartupLocation = [System.Windows.WindowStartupLocation]::Manual
+            $uWin.Left = [double]$script:Config.DashboardLeft
+            $uWin.Top  = [double]$script:Config.DashboardTop
+        }
+    } catch { }
+
+    # Apply DWM Mica + Dark/Light titlebar immediately when HWND is created
+    $uWin.Add_SourceInitialized({
+        Apply-UnifiedTheme $script:Config.DashboardTheme
+    })
+
+    # Sidebar collapse helper
+    $script:dashApplySidebarAct = {
+        param([bool]$collapsed)
+        $ctx = $script:dashCtx; if (-not $ctx) { return }
+        $ctx.SidebarCol.Width = New-Object System.Windows.GridLength($(if ($collapsed) { 56 } else { 224 }))
+        $vis = if ($collapsed) { [System.Windows.Visibility]::Collapsed } else { [System.Windows.Visibility]::Visible }
+        $ctx.SideBrandPanel.Visibility = $vis
+        foreach ($gl in $ctx.NavGroupLabels) { if ($gl) { $gl.Visibility = $vis } }
+        foreach ($nl in $ctx.NavTextLabels)  { if ($nl) { $nl.Visibility = $vis } }
+        $ctx.SideFooterExpanded.Visibility    = $vis
+        $ctx.SideFooterCompactIcon.Visibility = if ($collapsed) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+    }
+    & $script:dashApplySidebarAct ([bool]$script:Config.SidebarCollapsed)
+
     Apply-UnifiedTheme $script:Config.DashboardTheme
 
     # Populate Alerts & Settings controls from current config
@@ -7133,26 +7634,30 @@ function Show-UnifiedDashboardWindow {
 
         $ctx.SideAdapterLbl.Text = $adpTxt
         $ctx.SideSpeedLbl.Text   = "$aD $downTxt   $aU $upTxt"
-        $ctx.StatusLeft.Text     = "Adapter: $adpTxt"
         $pingStr = if ($qObj -and $qObj.LatencyMs -ge 0) { "$($qObj.LatencyMs) ms" } else { '-- ms' }
         $qStr    = if ($qObj) { "$($qObj.Score)/100 ($($qObj.Label))" } else { '--' }
-        $ctx.StatusRight.Text    = "$aD $downTxt   $aU $upTxt   |   Ping: $pingStr   |   Quality: $qStr"
+        $ctx.SideFooterCard.ToolTip = "$adpTxt`n$aD $downTxt  |  $aU $upTxt`nPing: $pingStr  |  Quality: $qStr"
 
-        # Header Status Pill
+        $isDark = [bool]$ctx.IsDarkResolved
+        $fgMain = $ctx.Win.Resources['FgPrimary']
+        $fgSub  = $ctx.Win.Resources['FgSecondary']
+        $rowBg  = $ctx.Win.Resources['BgCardAlt']
+        $bMint  = $ctx.Win.Resources['StatusMint']
+        $bAmber = $ctx.Win.Resources['StatusAmber']
+        $bRed   = $ctx.Win.Resources['StatusRed']
+
+        # Header Status Chip & Sidebar Dot (semantic status colors only)
         if ($script:Config.HealthMonitorEnabled -and $script:healthData) {
             $ctx.HdrStatusText.Text = $script:healthData.ShortStatus
-            $pillCol = if ($script:healthData.OverallState -eq 'Healthy') { '#38E1B0' } elseif ($script:healthData.OverallState -eq 'Warn') { '#FFA447' } else { '#FF4D4D' }
-            $ctx.HdrStatusText.Foreground  = $brushConverter.ConvertFromString($pillCol)
-            $ctx.HdrStatusPill.BorderBrush = $brushConverter.ConvertFromString($pillCol)
+            $stBrush = if ($script:healthData.OverallState -eq 'Healthy') { $bMint } elseif ($script:healthData.OverallState -eq 'Warn') { $bAmber } else { $bRed }
+            $stHex   = if ($script:healthData.OverallState -eq 'Healthy') { '#1F38E1B0' } elseif ($script:healthData.OverallState -eq 'Warn') { '#24FFA447' } else { '#26FF6B7A' }
+            $ctx.HdrStatusText.Foreground          = $stBrush
+            $ctx.HdrStatusDot.Fill                 = $stBrush
+            $ctx.HdrStatusPill.BorderBrush         = $stBrush
+            $ctx.HdrStatusPill.Background          = $brushConverter.ConvertFromString($stHex)
+            $ctx.SideFooterDot.Fill                = $stBrush
+            $ctx.SideFooterCompactIcon.Foreground  = $stBrush
         }
-
-        $isDark = ($script:Config.DashboardTheme -ne 'Light')
-        $fgMain = $brushConverter.ConvertFromString($(if ($isDark) { '#F3F3F3' } else { '#1A1A1A' }))
-        $fgSub  = $brushConverter.ConvertFromString($(if ($isDark) { '#A6B7C9' } else { '#475569' }))
-        $rowBg  = $brushConverter.ConvertFromString($(if ($isDark) { '#1C1C1C' } else { '#F8FAFC' }))
-        $bMint  = $brushConverter.ConvertFromString('#38E1B0')
-        $bAmber = $brushConverter.ConvertFromString('#FFA447')
-        $bRed   = $brushConverter.ConvertFromString('#FF6B7A')
 
         $pg = $ctx.ActivePage
 
@@ -7168,23 +7673,90 @@ function Show-UnifiedDashboardWindow {
             $ctx.OvQuality.Text = if ($qObj) { "$($qObj.Score)/100" } else { '--/100' }
             $ctx.OvAdapter.Text = $adpTxt
 
-            # Real-time bandwidth graph
-            $hist = $script:analyticsHistory; $cnt = $hist.Count
-            $w = if ($ctx.OvBwCanvas.ActualWidth -gt 20) { $ctx.OvBwCanvas.ActualWidth } else { 680.0 }
-            $h = if ($ctx.OvBwCanvas.ActualHeight -gt 20) { $ctx.OvBwCanvas.ActualHeight } else { 155.0 }
+            # KPI semantic status dots
+            if ($qObj) {
+                $ctx.OvPingDot.Fill = if ($qObj.LatencyMs -lt 0 -or $qObj.LossPct -ge 5) { $bRed } elseif ($qObj.LatencyMs -ge 100 -or $qObj.LossPct -ge 1) { $bAmber } else { $bMint }
+                $ctx.OvQualDot.Fill = if ($qObj.Score -ge 80) { $bMint } elseif ($qObj.Score -ge 50) { $bAmber } else { $bRed }
+            }
+
+            # Mini KPI Sparklines (last 30 samples)
+            $allHist = $script:analyticsHistory
+            $spCnt   = [Math]::Min(30, $allHist.Count)
+            if ($spCnt -ge 2) {
+                $spStart = $allHist.Count - $spCnt
+                $maxD = 10240.0; $maxU = 10240.0; $maxP = 50.0
+                for ($i = $spStart; $i -lt $allHist.Count; $i++) {
+                    if ($allHist[$i].DownBps   -gt $maxD) { $maxD = $allHist[$i].DownBps }
+                    if ($allHist[$i].UpBps     -gt $maxU) { $maxU = $allHist[$i].UpBps }
+                    if ($allHist[$i].LatencyMs -gt $maxP) { $maxP = [double]$allHist[$i].LatencyMs }
+                }
+                $spW = if ($ctx.OvSparkDownCanvas.ActualWidth -gt 20) { $ctx.OvSparkDownCanvas.ActualWidth } else { 150.0 }
+                $spH = 20.0
+                $pSD = New-Object System.Windows.Media.PointCollection; $pSU = New-Object System.Windows.Media.PointCollection
+                $pSP = New-Object System.Windows.Media.PointCollection; $pSQ = New-Object System.Windows.Media.PointCollection
+                for ($k = 0; $k -lt $spCnt; $k++) {
+                    $pt = $allHist[$spStart + $k]
+                    $sx = ($k / [Math]::Max(1, $spCnt - 1)) * $spW
+                    $pSD.Add((New-Object System.Windows.Point($sx, [Math]::Max(1.0, $spH - ($pt.DownBps / $maxD) * ($spH - 2.0)))))
+                    $pSU.Add((New-Object System.Windows.Point($sx, [Math]::Max(1.0, $spH - ($pt.UpBps   / $maxU) * ($spH - 2.0)))))
+                    $pv = if ($pt.LatencyMs -ge 0) { [double]$pt.LatencyMs } else { 0.0 }
+                    $pSP.Add((New-Object System.Windows.Point($sx, [Math]::Max(1.0, $spH - ($pv / $maxP) * ($spH - 2.0)))))
+                    $qv = [Math]::Max(0.0, [Math]::Min(100.0, [double]$pt.QualityScore))
+                    $pSQ.Add((New-Object System.Windows.Point($sx, [Math]::Max(1.0, $spH - ($qv / 100.0) * ($spH - 2.0)))))
+                }
+                $ctx.OvSparkDown.Points = $pSD; $ctx.OvSparkUp.Points = $pSU
+                $ctx.OvSparkPing.Points = $pSP; $ctx.OvSparkQual.Points = $pSQ
+            }
+
+            # Real-time bandwidth graph (1m / 5m / 1h window with clean downsampling)
+            $rangeSec = if ($ctx.GraphRangeSec -gt 0) { [int]$ctx.GraphRangeSec } else { 60 }
+            $cutoff   = [DateTime]::Now.AddSeconds(-$rangeSec)
+            $windowed = New-Object 'System.Collections.Generic.List[PSCustomObject]'
+            foreach ($pt in $allHist) { if ($pt.Time -ge $cutoff) { $windowed.Add($pt) } }
+            if ($windowed.Count -lt 2 -and $allHist.Count -ge 2) {
+                $take = [Math]::Min($allHist.Count, 60)
+                for ($i = $allHist.Count - $take; $i -lt $allHist.Count; $i++) { $windowed.Add($allHist[$i]) }
+            }
+            # Downsample to <= 160 points so 1h graph stays crisp & low-CPU
+            $plot = New-Object 'System.Collections.Generic.List[PSCustomObject]'
+            if ($windowed.Count -gt 160) {
+                $step = $windowed.Count / 160.0
+                for ($k = 0; $k -lt 160; $k++) { $plot.Add($windowed[[int][Math]::Min($windowed.Count - 1, [Math]::Floor($k * $step))]) }
+            } else {
+                foreach ($pt in $windowed) { $plot.Add($pt) }
+            }
+
+            $cnt = $plot.Count
+            $w = if ($ctx.OvBwCanvas.ActualWidth -gt 20)  { $ctx.OvBwCanvas.ActualWidth }  else { 660.0 }
+            $h = if ($ctx.OvBwCanvas.ActualHeight -gt 20) { $ctx.OvBwCanvas.ActualHeight } else { 172.0 }
             $maxY = 10240.0
-            foreach ($pt in $hist) { if ($pt.DownBps -gt $maxY) { $maxY = $pt.DownBps }; if ($pt.UpBps -gt $maxY) { $maxY = $pt.UpBps } }
+            foreach ($pt in $plot) { if ($pt.DownBps -gt $maxY) { $maxY = $pt.DownBps }; if ($pt.UpBps -gt $maxY) { $maxY = $pt.UpBps } }
             $maxY = $maxY * 1.15
-            $fm = Format-Speed $maxY
-            $ctx.OvGraphScale.Text = "Scale: 0 - $($fm.Val)$($fm.Unit)"
+            $fmTop = Format-Speed $maxY
+            $fmMid = Format-Speed ($maxY * 0.5)
+            $ctx.OvGraphScale.Text = "Peak: $($fmTop.Val)$($fmTop.Unit)"
+            $ctx.OvYTop.Text       = "$($fmTop.Val)$($fmTop.Unit)"
+            $ctx.OvYMid.Text       = "$($fmMid.Val)$($fmMid.Unit)"
+            $ctx.GraphRenderedSamples = @($plot)
+            $ctx.GraphMaxY            = $maxY
+
+            # Style active range chip
+            $accBrush = $ctx.Win.Resources['AccentBrush']; $accTint = $ctx.Win.Resources['AccentTint']; $bdSub = $ctx.Win.Resources['BdSubtle']
+            foreach ($rc in @(@($ctx.BtnRange1m, 60), @($ctx.BtnRange5m, 300), @($ctx.BtnRange1h, 3600))) {
+                $isSel = ($rangeSec -eq $rc[1])
+                $rc[0].Background  = if ($isSel) { $accTint } else { [System.Windows.Media.Brushes]::Transparent }
+                $rc[0].BorderBrush = if ($isSel) { $accBrush } else { $bdSub }
+                $rc[0].Foreground  = if ($isSel) { $accBrush } else { $fgSub }
+            }
+
             if ($cnt -ge 2) {
                 $pD = New-Object System.Windows.Media.PointCollection; $pU = New-Object System.Windows.Media.PointCollection
                 $aDA = New-Object System.Windows.Media.PointCollection; $aUA = New-Object System.Windows.Media.PointCollection
                 $aDA.Add((New-Object System.Windows.Point(0, $h))); $aUA.Add((New-Object System.Windows.Point(0, $h)))
                 for ($i = 0; $i -lt $cnt; $i++) {
                     $x  = ($i / [Math]::Max(1, $cnt - 1)) * $w
-                    $yD = [Math]::Max(3.0, $h - (($hist[$i].DownBps / $maxY) * ($h - 6.0)) - 2.0)
-                    $yU = [Math]::Max(3.0, $h - (($hist[$i].UpBps   / $maxY) * ($h - 6.0)) - 2.0)
+                    $yD = [Math]::Max(3.0, $h - (($plot[$i].DownBps / $maxY) * ($h - 6.0)) - 2.0)
+                    $yU = [Math]::Max(3.0, $h - (($plot[$i].UpBps   / $maxY) * ($h - 6.0)) - 2.0)
                     $pD.Add((New-Object System.Windows.Point($x, $yD))); $pU.Add((New-Object System.Windows.Point($x, $yU)))
                     $aDA.Add((New-Object System.Windows.Point($x, $yD))); $aUA.Add((New-Object System.Windows.Point($x, $yU)))
                 }
@@ -7193,19 +7765,109 @@ function Show-UnifiedDashboardWindow {
                 $ctx.OvBwDownArea.Points = $aDA; $ctx.OvBwUpArea.Points = $aUA
             }
 
+            # Lower Card A: 3-Layer Health
+            if ($script:healthData) {
+                $hd = $script:healthData
+                $ctx.OvHlthGwDot.Fill  = if ($hd.Gateway.Ok)  { $bMint } else { $bRed }
+                $ctx.OvHlthGwMs.Text   = if ($hd.Gateway.Ok  -and $hd.Gateway.Ms  -ge 0) { "$($hd.Gateway.Ms) ms" }  else { 'Failed' }
+                $ctx.OvHlthNetDot.Fill = if ($hd.Internet.Ok) { $bMint } else { $bRed }
+                $ctx.OvHlthNetMs.Text  = if ($hd.Internet.Ok -and $hd.Internet.Ms -ge 0) { "$($hd.Internet.Ms) ms" } else { 'Failed' }
+                $ctx.OvHlthDnsDot.Fill = if ($hd.Dns.Ok)      { $bMint } else { $bRed }
+                $ctx.OvHlthDnsMs.Text  = if ($hd.Dns.Ok      -and $hd.Dns.Ms      -ge 0) { "$($hd.Dns.Ms) ms" }      else { 'Failed' }
+            }
+
+            # Lower Card B: Active Connection / Wi-Fi & Card C: Data Cap (refresh every 3s or on page switch)
             if ($forceStatic -or ($script:tickCounter % 3 -eq 0)) {
+                $actIfs = @(Get-TargetInterfaces)
+                if ($actIfs.Count -gt 0) {
+                    $ifc = $actIfs[0]; $cat = Get-AdapterCategory $ifc
+                    $ctx.OvConnName.Text = "$($ifc.Name) ($cat)"
+                    if ($ifc.NetworkInterfaceType -eq 'Wireless80211') {
+                        $wDet = Get-CachedWifiDetails $ifc.Id
+                        $ctx.OvConnLink.Text = if ($wDet -and $wDet.Connected) { "$($wDet.Ssid) ($($wDet.SignalQuality)%)" } else { 'Wi-Fi' }
+                    } else {
+                        $ctx.OvConnLink.Text = if ($ifc.Speed -gt 0) { "$([int]($ifc.Speed / 1000000)) Mbps" } else { 'Connected' }
+                    }
+                    try {
+                        $u4 = $ifc.GetIPProperties().UnicastAddresses | Where-Object { $_.Address.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork } | Select-Object -First 1
+                        $ctx.OvConnIp.Text = if ($u4) { $u4.Address.ToString() } else { '--' }
+                    } catch { $ctx.OvConnIp.Text = '--' }
+                } else {
+                    $ctx.OvConnName.Text = 'Disconnected'; $ctx.OvConnLink.Text = '--'; $ctx.OvConnIp.Text = '--'
+                }
+
+                # Lower Card C: Data Cap
+                $capB = Get-DataCapBytes
+                $ctx.OvCapSub.Text = "Today: $(Format-DataSize $tToday)  |  Month: $(Format-DataSize $tMonth)"
+                if ($capB -gt 0) {
+                    $usedB  = if ($script:Config.DataCapPeriod -eq 'Daily') { $tToday } else { $tMonth }
+                    $pctRaw = ($usedB / $capB) * 100.0
+                    $pctCl  = [Math]::Min(100.0, $pctRaw)
+                    $capCol = if ($pctRaw -ge 90.0) { $bRed } elseif ($pctRaw -ge 75.0) { $bAmber } else { $bMint }
+                    $ctx.OvCapPct.Text        = ("{0:0.0}%" -f $pctRaw)
+                    $ctx.OvCapPct.Foreground  = $capCol
+                    $ctx.OvCapBar.Value       = $pctCl
+                    $ctx.OvCapBar.Foreground  = $capCol
+                    $ctx.OvCapDetail.Text     = "$(Format-DataSize $usedB) of $(Get-DataCapDisplay) ($($script:Config.DataCapPeriod))"
+                } else {
+                    $ctx.OvCapPct.Text        = 'Unlimited'
+                    $ctx.OvCapPct.Foreground  = $bMint
+                    $ctx.OvCapBar.Value       = 0
+                    $ctx.OvCapDetail.Text     = 'No data cap configured'
+                }
+
+                # Top Applications (app icon + proportional mint/amber bars + right-aligned tabular numbers)
                 $ctx.OvTopAppsPanel.Children.Clear()
                 $topApps = @(Get-AppUsageSortedList $script:AppUsage.Monthly 'Total' | Select-Object -First 5)
                 if ($topApps.Count -eq 0) {
-                    $tb = New-Object System.Windows.Controls.TextBlock; $tb.Text = 'Collecting per-app usage data...'; $tb.Foreground = $fgSub; $tb.FontSize = 11
+                    $tb = New-Object System.Windows.Controls.TextBlock; $tb.Text = 'Collecting per-app usage data...'; $tb.Foreground = $fgSub; $tb.FontSize = 11.5
                     $ctx.OvTopAppsPanel.Children.Add($tb) | Out-Null
                 } else {
+                    $maxAppBytes = [Math]::Max(1.0, [double]$topApps[0].Total)
+                    $barMint = $brushConverter.ConvertFromString($(if ($isDark) { '#2838E1B0' } else { '#280F8A64' }))
+                    $barAmb  = $brushConverter.ConvertFromString($(if ($isDark) { '#28FFA447' } else { '#28C66A00' }))
                     foreach ($ap in $topApps) {
-                        $g = New-Object System.Windows.Controls.Grid; $g.Margin = New-Object System.Windows.Thickness(0, 3, 0, 3)
-                        $t1 = New-Object System.Windows.Controls.TextBlock; $t1.Text = $ap.Name; $t1.Foreground = $fgMain; $t1.FontSize = 11.5; $t1.FontWeight = [System.Windows.FontWeights]::SemiBold
-                        $t2 = New-Object System.Windows.Controls.TextBlock; $t2.Text = ("{0}  ({1}{2} / {3}{4})" -f (Format-DataSize $ap.Total), $aD, (Format-DataSize $ap.Rx), $aU, (Format-DataSize $ap.Tx)); $t2.Foreground = $fgSub; $t2.FontSize = 11; $t2.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Right
-                        $g.Children.Add($t1) | Out-Null; $g.Children.Add($t2) | Out-Null
-                        $ctx.OvTopAppsPanel.Children.Add($g) | Out-Null
+                        $rowWrap = New-Object System.Windows.Controls.Border
+                        $rowWrap.Background = $rowBg; $rowWrap.CornerRadius = New-Object System.Windows.CornerRadius(4)
+                        $rowWrap.Margin = New-Object System.Windows.Thickness(0, 2, 0, 2); $rowWrap.ClipToBounds = $true
+
+                        $outerGrid = New-Object System.Windows.Controls.Grid
+                        # Proportional stacked background bar (download mint + upload amber)
+                        $barGrid = New-Object System.Windows.Controls.Grid; $barGrid.IsHitTestVisible = $false
+                        $rxShare = [Math]::Max(0.0, ($ap.Rx / $maxAppBytes))
+                        $txShare = [Math]::Max(0.0, ($ap.Tx / $maxAppBytes))
+                        $remShare = [Math]::Max(0.0, 1.0 - ($rxShare + $txShare))
+                        $cRx = New-Object System.Windows.Controls.ColumnDefinition; $cRx.Width = New-Object System.Windows.GridLength($rxShare, [System.Windows.GridUnitType]::Star)
+                        $cTx = New-Object System.Windows.Controls.ColumnDefinition; $cTx.Width = New-Object System.Windows.GridLength($txShare, [System.Windows.GridUnitType]::Star)
+                        $cRm = New-Object System.Windows.Controls.ColumnDefinition; $cRm.Width = New-Object System.Windows.GridLength($remShare, [System.Windows.GridUnitType]::Star)
+                        $barGrid.ColumnDefinitions.Add($cRx); $barGrid.ColumnDefinitions.Add($cTx); $barGrid.ColumnDefinitions.Add($cRm)
+                        $bD = New-Object System.Windows.Controls.Border; $bD.Background = $barMint; [System.Windows.Controls.Grid]::SetColumn($bD, 0)
+                        $bU = New-Object System.Windows.Controls.Border; $bU.Background = $barAmb;  [System.Windows.Controls.Grid]::SetColumn($bU, 1)
+                        $barGrid.Children.Add($bD) | Out-Null; $barGrid.Children.Add($bU) | Out-Null
+
+                        # Foreground row content
+                        $fgGrid = New-Object System.Windows.Controls.Grid; $fgGrid.Margin = New-Object System.Windows.Thickness(10, 6, 10, 6)
+                        $leftSp = New-Object System.Windows.Controls.StackPanel; $leftSp.Orientation = 'Horizontal'; $leftSp.VerticalAlignment = 'Center'
+                        $icoSrc = Get-ProcessIconSource $ap.Exe
+                        if ($icoSrc) {
+                            $im = New-Object System.Windows.Controls.Image; $im.Source = $icoSrc; $im.Width = 16; $im.Height = 16; $im.Margin = New-Object System.Windows.Thickness(0, 0, 8, 0)
+                            $leftSp.Children.Add($im) | Out-Null
+                        } else {
+                            $gl = New-Object System.Windows.Controls.TextBlock; $gl.Text = [string][char]0xE737; $gl.FontFamily = New-Object System.Windows.Media.FontFamily('Segoe Fluent Icons, Segoe MDL2 Assets'); $gl.FontSize = 13; $gl.Foreground = $fgSub; $gl.Width = 16; $gl.Margin = New-Object System.Windows.Thickness(0, 0, 8, 0); $gl.VerticalAlignment = 'Center'
+                            $leftSp.Children.Add($gl) | Out-Null
+                        }
+                        $t1 = New-Object System.Windows.Controls.TextBlock; $t1.Text = $ap.Name; $t1.Foreground = $fgMain; $t1.FontSize = 12; $t1.FontWeight = [System.Windows.FontWeights]::SemiBold; $t1.VerticalAlignment = 'Center'
+                        $leftSp.Children.Add($t1) | Out-Null
+
+                        $t2 = New-Object System.Windows.Controls.TextBlock
+                        $t2.Text = ("{0}   {1}{2}  /  {3}{4}" -f (Format-DataSize $ap.Total), $aD, (Format-DataSize $ap.Rx), $aU, (Format-DataSize $ap.Tx))
+                        $t2.Foreground = $fgSub; $t2.FontSize = 11.5; $t2.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Right; $t2.VerticalAlignment = 'Center'
+                        [System.Windows.Documents.Typography]::SetNumeralAlignment($t2, [System.Windows.FontNumeralAlignment]::Tabular)
+
+                        $fgGrid.Children.Add($leftSp) | Out-Null; $fgGrid.Children.Add($t2) | Out-Null
+                        $outerGrid.Children.Add($barGrid) | Out-Null; $outerGrid.Children.Add($fgGrid) | Out-Null
+                        $rowWrap.Child = $outerGrid
+                        $ctx.OvTopAppsPanel.Children.Add($rowWrap) | Out-Null
                     }
                 }
             }
@@ -7477,11 +8139,28 @@ function Show-UnifiedDashboardWindow {
         $fgDef = $ctx.Win.Resources['FgSecondary']
         foreach ($k in $ctx.NavMap.Keys) {
             $isAct = ($k -eq $pgName)
-            $ctx.NavMap[$k].Background = if ($isAct) { $actBg } else { [System.Windows.Media.Brushes]::Transparent }
-            $ctx.NavMap[$k].Foreground = if ($isAct) { $fgAct } else { $fgDef }
-            $ctx.NavMap[$k].FontWeight = if ($isAct) { [System.Windows.FontWeights]::SemiBold } else { [System.Windows.FontWeights]::Normal }
+            $nb    = $ctx.NavMap[$k]
+            $nb.Background = if ($isAct) { $actBg } else { [System.Windows.Media.Brushes]::Transparent }
+            $nb.Foreground = if ($isAct) { $fgAct } else { $fgDef }
+            $nb.FontWeight = if ($isAct) { [System.Windows.FontWeights]::SemiBold } else { [System.Windows.FontWeights]::Normal }
             $ctx.PageMap[$k].Visibility = if ($isAct) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+            try {
+                $nb.ApplyTemplate() | Out-Null
+                $pill = $nb.Template.FindName('ActivePill', $nb)
+                if ($pill) { $pill.Visibility = if ($isAct) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed } }
+            } catch { }
         }
+
+        # Smooth 150ms fade + subtle 6px slide transition on page switch (zero animation on live numbers)
+        try {
+            $ease  = New-Object System.Windows.Media.Animation.CubicEase
+            $ease.EasingMode = [System.Windows.Media.Animation.EasingMode]::EaseOut
+            $dur   = New-Object System.Windows.Duration([TimeSpan]::FromMilliseconds(150))
+            $aOp   = New-Object System.Windows.Media.Animation.DoubleAnimation(0.55, 1.0, $dur); $aOp.EasingFunction = $ease
+            $aY    = New-Object System.Windows.Media.Animation.DoubleAnimation(6.0, 0.0, $dur);  $aY.EasingFunction  = $ease
+            $ctx.PageHostGrid.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $aOp)
+            $ctx.PageHostTransform.BeginAnimation([System.Windows.Media.TranslateTransform]::YProperty, $aY)
+        } catch { }
 
         if ($pgName -eq 'Connections') { Start-TcpConnectionsSnapshot }
         if ($pgName -eq 'Devices' -and [DateTime]::Now.Subtract($script:lanLastScan).TotalSeconds -gt 60) { Start-LanDeviceScan $false }
@@ -7499,12 +8178,67 @@ function Show-UnifiedDashboardWindow {
         })
     }
 
-    # Header Theme Toggle
+    # Sidebar Collapse Toggle (persists in config.json)
+    $script:dashCtx.BtnSidebarToggle.Add_Click({
+        $script:Config.SidebarCollapsed = (-not [bool]$script:Config.SidebarCollapsed)
+        Save-Config
+        if ($script:dashApplySidebarAct) { & $script:dashApplySidebarAct ([bool]$script:Config.SidebarCollapsed) }
+    })
+
+    # Header Theme Toggle: cycles System -> Dark -> Light -> System
     $script:dashCtx.BtnThemeToggle.Add_Click({
-        $script:Config.DashboardTheme = if ($script:Config.DashboardTheme -eq 'Light') { 'Dark' } else { 'Light' }
+        $cur = [string]$script:Config.DashboardTheme
+        $script:Config.DashboardTheme = if ($cur -eq 'System') { 'Dark' } elseif ($cur -eq 'Dark') { 'Light' } else { 'System' }
         Save-Config
         Apply-UnifiedTheme $script:Config.DashboardTheme
         if ($script:dashSwitchPageAct -and $script:dashCtx) { & $script:dashSwitchPageAct $script:dashCtx.ActivePage }
+    })
+
+    # Overview Graph Time-Range Chips (1m / 5m / 1h)
+    $script:dashCtx.BtnRange1m.Add_Click({ if ($script:dashCtx) { $script:dashCtx.GraphRangeSec = 60;   & $script:dashRefreshAct $true } })
+    $script:dashCtx.BtnRange5m.Add_Click({ if ($script:dashCtx) { $script:dashCtx.GraphRangeSec = 300;  & $script:dashRefreshAct $true } })
+    $script:dashCtx.BtnRange1h.Add_Click({ if ($script:dashCtx) { $script:dashCtx.GraphRangeSec = 3600; & $script:dashRefreshAct $true } })
+
+    # Interactive Graph Hover Crosshair & Tooltip
+    $script:dashCtx.OvBwCanvas.Add_MouseMove({
+        param($s, $e)
+        $ctx = $script:dashCtx
+        if (-not $ctx -or -not $ctx.GraphRenderedSamples -or $ctx.GraphRenderedSamples.Count -lt 2) { return }
+        try {
+            $pos = $e.GetPosition($s)
+            $w   = [Math]::Max(1.0, $s.ActualWidth)
+            $h   = [Math]::Max(1.0, $s.ActualHeight)
+            $cnt = $ctx.GraphRenderedSamples.Count
+            $idx = [int][Math]::Round(([Math]::Max(0.0, [Math]::Min($w, $pos.X)) / $w) * ($cnt - 1))
+            $pt  = $ctx.GraphRenderedSamples[$idx]
+            $x   = ($idx / [Math]::Max(1, $cnt - 1)) * $w
+            $maxY = if ($ctx.GraphMaxY -gt 0) { $ctx.GraphMaxY } else { 10240.0 }
+            $yD  = [Math]::Max(3.0, $h - (($pt.DownBps / $maxY) * ($h - 6.0)) - 2.0)
+            $yU  = [Math]::Max(3.0, $h - (($pt.UpBps   / $maxY) * ($h - 6.0)) - 2.0)
+
+            $ctx.OvCrosshairLine.X1 = $x; $ctx.OvCrosshairLine.X2 = $x; $ctx.OvCrosshairLine.Y2 = $h
+            $ctx.OvCrosshairLine.Visibility = [System.Windows.Visibility]::Visible
+            [System.Windows.Controls.Canvas]::SetLeft($ctx.OvCrosshairDotD, $x - 3.5); [System.Windows.Controls.Canvas]::SetTop($ctx.OvCrosshairDotD, $yD - 3.5)
+            [System.Windows.Controls.Canvas]::SetLeft($ctx.OvCrosshairDotU, $x - 3.5); [System.Windows.Controls.Canvas]::SetTop($ctx.OvCrosshairDotU, $yU - 3.5)
+            $ctx.OvCrosshairDotD.Visibility = [System.Windows.Visibility]::Visible
+            $ctx.OvCrosshairDotU.Visibility = [System.Windows.Visibility]::Visible
+
+            $fD = Format-Speed $pt.DownBps; $fU = Format-Speed $pt.UpBps
+            $ctx.OvGraphTipTime.Text = $pt.Time.ToString('HH:mm:ss')
+            $ctx.OvGraphTipDown.Text = "Down: $($fD.Val)$($fD.Unit)"
+            $ctx.OvGraphTipUp.Text   = "Up: $($fU.Val)$($fU.Unit)"
+            $tipX = if ($x -gt ($w - 145)) { [Math]::Max(4.0, $x - 135) } else { $x + 10 }
+            [System.Windows.Controls.Canvas]::SetLeft($ctx.OvGraphTip, $tipX)
+            [System.Windows.Controls.Canvas]::SetTop($ctx.OvGraphTip, 8.0)
+            $ctx.OvGraphTip.Visibility = [System.Windows.Visibility]::Visible
+        } catch { }
+    })
+    $script:dashCtx.OvBwCanvas.Add_MouseLeave({
+        $ctx = $script:dashCtx; if (-not $ctx) { return }
+        $ctx.OvCrosshairLine.Visibility = [System.Windows.Visibility]::Collapsed
+        $ctx.OvCrosshairDotD.Visibility = [System.Windows.Visibility]::Collapsed
+        $ctx.OvCrosshairDotU.Visibility = [System.Windows.Visibility]::Collapsed
+        $ctx.OvGraphTip.Visibility      = [System.Windows.Visibility]::Collapsed
     })
 
     # Overview shortcut button
@@ -7715,6 +8449,18 @@ function Show-UnifiedDashboardWindow {
     # About buttons
     $uWin.FindName('BtnAbOpenCfg').Add_Click({ try { Start-Process explorer.exe $configDir } catch { } })
     $uWin.FindName('BtnAbGitHub').Add_Click({ try { Start-Process 'https://github.com/Kgaphola45/NetSpeed' } catch { } })
+
+    $uWin.Add_Closing({
+        try {
+            if ($script:dashWindow -and $script:dashWindow.WindowState -eq [System.Windows.WindowState]::Normal) {
+                $script:Config.DashboardWidth  = [Math]::Max(900, [int]$script:dashWindow.Width)
+                $script:Config.DashboardHeight = [Math]::Max(600, [int]$script:dashWindow.Height)
+                $script:Config.DashboardLeft   = [int]$script:dashWindow.Left
+                $script:Config.DashboardTop    = [int]$script:dashWindow.Top
+                Save-Config
+            }
+        } catch { }
+    })
 
     $uWin.Add_Closed({
         Stop-UnifiedDiagnostics

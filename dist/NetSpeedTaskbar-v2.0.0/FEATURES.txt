@@ -76,14 +76,35 @@ bandwidth consumers, latency monitoring, and data cap alerts.
 - Switchable Speed Units:
   * Bytes/s (KB/s, MB/s, GB/s) - ideal for file downloads and transfers.
   * Bits/s (Kbps, Mbps, Gbps) - matches ISP speed ratings.
-- Intelligent Network Adapter Selection:
-  * Auto (Active Gateway) [Default]: Automatically detects your active physical
-    internet adapter while filtering out virtual adapters (WSL, Hyper-V,
-    vEthernet, VMware, VirtualBox, TAP, Tailscale, ZeroTier, Npcap, WFP,
-    loopback, and tunnel interfaces).
-  * All Physical Adapters: Sums traffic across all active physical interfaces.
-  * Specific Adapter: Pin monitoring to any individual adapter (Wi-Fi, Ethernet,
-    etc.) dynamically detected on the system.
+- Intelligent Network Adapter Selection & VPN / Virtual Classification:
+  * Categorizes interfaces into [Physical], [VPN] (WireGuard, OpenVPN, Wintun,
+    NordLynx, Mullvad, ProtonVPN, AnyConnect, Fortinet, GlobalProtect,
+    Cloudflare WARP, Tailscale, ZeroTier, PPP/Tunnel), and [Virtual] (Hyper-V,
+    vEthernet, WSL, VMware, VirtualBox, TAP-Windows, Npcap, WFP).
+  * Auto (Active Gateway) [Default]: Automatically selects the active physical
+    gateway adapter first (preventing VPN double-counting), falling back to an
+    active VPN gateway if no physical gateway is present.
+  * All Physical Adapters: Sums traffic across active physical adapters only
+    (excluding VPN tunnels and hypervisor bridges to prevent double-counting).
+  * Specific Adapter: Pin monitoring to any individual adapter (including VPN
+    tunnels) dynamically detected on the system, with [VPN]/[Virtual] tags.
+- Monitoring Accuracy & Reliability:
+  * Measured vs. Estimated Distinction: Traffic Analytics and Overview clearly
+    label interface totals as exact NIC byte counters (IPv4 + IPv6 combined via
+    GetIPStatistics) and per-application breakdowns (and CSV exports) as
+    socket/process I/O estimates.
+  * IPv4 & IPv6 Consistency: Measures combined IPv4 + IPv6 NIC traffic and
+    displays both Local IPv4, Local IPv6 (global preferred), Gateway, and
+    IPv4/IPv6 DNS servers in Wi-Fi & Adapters and Connection Information.
+  * Counter-Reset & Interface-Change Protection: Tracks active interface IDs
+    every tick and guards counter wraps/driver resets and >2.5 GB/s glitches so
+    switching Wi-Fi/Ethernet/VPN never injects fake GB spikes.
+  * Sleep / Resume Recovery: Hooks SystemEvents.PowerModeChanged to flush state
+    on Suspend and cleanly re-baseline NIC counters, process I/O snapshots,
+    monitor layout, and health probes on Resume.
+  * Idle Midnight & Monthly Rollover: Rolls over Daily and Monthly totals and
+    data-cap alert states immediately across date/month boundaries even when
+    0 bytes are transferred while idle.
 - Configurable Refresh Interval:
   * Fast (0.5s)
   * Normal (1.0s)
@@ -281,8 +302,13 @@ data cap:
     Process, PID, Local Endpoint, Remote Endpoint, and State with search and
     Established/All filter.
   * Wi-Fi & Adapters: Active adapter & Wi-Fi diagnostics (SSID, Signal %/dBm,
-    Band/Channel, Link Speed, IPv4, Gateway, DNS), full adapter list, Flush
-    DNS, and on-demand Public IP lookup.
+    Band/Channel, Link Speed, IPv4/IPv6, Gateway, DNS), full adapter list with
+    [Physical]/[VPN]/[Virtual] tags, Flush DNS, and on-demand Public IP lookup.
+  * Devices on Network: Lists devices on your local network from the Windows
+    neighbor (ARP) table with IP, MAC address, host name, state, and optional
+    on-demand IEEE manufacturer (OUI) vendor lookup. Passive by default with an
+    optional user-triggered Scan Subnet (max /24), randomized/private MAC
+    detection, new-device alerts, right-click copy, and CSV export. Zero admin.
   * Event History: Filterable (All/Errors/Warnings/Info) timestamped log of
     disconnections, outages, adapter changes, restorations, and alerts.
   * Alerts: In-page configuration for Latency, Packet Loss, Low Speed,
