@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     NetSpeedTaskbar - Windows 11 Native Network Speed Taskbar Widget
 .DESCRIPTION
@@ -816,6 +816,16 @@ $defaultConfig = @{
     HealthInternetTarget = 'Auto'          # Auto (1.1.1.1 + 8.8.8.8), 1.1.1.1, 8.8.8.8, or custom IP
     HealthDnsHost        = 'dns.msftncsi.com' # Hostname used for live bypass-cache DNS resolution test
     HealthAlertEnabled   = $false          # Optional Windows notification on outage / recovery
+    AlertPingEnabled           = $false    # Smart Alert: Ping exceeds threshold (ms)
+    AlertPingThresholdMs       = 150       # Default: 150 ms
+    AlertLossEnabled           = $false    # Smart Alert: Packet loss exceeds threshold (%)
+    AlertLossThresholdPct      = 5.0       # Default: 5%
+    AlertLowSpeedEnabled       = $false    # Smart Alert: Download speed drops below threshold (Mbps)
+    AlertLowSpeedThresholdMbps = 1.0       # Default: 1 Mbps
+    AlertLowSpeedActiveOnly    = $true     # Only alert on low speed when actively transferring (> 50 KB/s)
+    AlertDisconnectEnabled     = $false    # Smart Alert: Internet disconnects for N seconds
+    AlertDisconnectSeconds     = 30        # Default: 30 seconds
+    AlertCooldownSeconds       = 60        # Minimum seconds between repeated alerts per rule
     DoubleClickAction  = 'TaskMgr'         # TaskMgr, Snap, NetworkSettings, Connections
     MiddleClickAction  = 'NetworkSettings' # TaskMgr, Snap, NetworkSettings, Connections
     Opacity            = 1.0               # 1.0, 0.85, 0.70, 0.50
@@ -860,6 +870,16 @@ function Load-Config {
             $cfg.HealthAlertEnabled   = [bool]$cfg.HealthAlertEnabled
             if (-not $cfg.HealthInternetTarget) { $cfg.HealthInternetTarget = 'Auto' }
             if (-not $cfg.HealthDnsHost)        { $cfg.HealthDnsHost = 'dns.msftncsi.com' }
+            if ($null -ne $cfg.AlertPingEnabled)           { $cfg.AlertPingEnabled           = [bool]$cfg.AlertPingEnabled }           else { $cfg.AlertPingEnabled           = $false }
+            if ($null -ne $cfg.AlertPingThresholdMs)       { $cfg.AlertPingThresholdMs       = [int]$cfg.AlertPingThresholdMs }        else { $cfg.AlertPingThresholdMs       = 150 }
+            if ($null -ne $cfg.AlertLossEnabled)           { $cfg.AlertLossEnabled           = [bool]$cfg.AlertLossEnabled }           else { $cfg.AlertLossEnabled           = $false }
+            if ($null -ne $cfg.AlertLossThresholdPct)      { $cfg.AlertLossThresholdPct      = [double]$cfg.AlertLossThresholdPct }    else { $cfg.AlertLossThresholdPct      = 5.0 }
+            if ($null -ne $cfg.AlertLowSpeedEnabled)       { $cfg.AlertLowSpeedEnabled       = [bool]$cfg.AlertLowSpeedEnabled }       else { $cfg.AlertLowSpeedEnabled       = $false }
+            if ($null -ne $cfg.AlertLowSpeedThresholdMbps) { $cfg.AlertLowSpeedThresholdMbps = [double]$cfg.AlertLowSpeedThresholdMbps } else { $cfg.AlertLowSpeedThresholdMbps = 1.0 }
+            if ($null -ne $cfg.AlertLowSpeedActiveOnly)    { $cfg.AlertLowSpeedActiveOnly    = [bool]$cfg.AlertLowSpeedActiveOnly }    else { $cfg.AlertLowSpeedActiveOnly    = $true }
+            if ($null -ne $cfg.AlertDisconnectEnabled)     { $cfg.AlertDisconnectEnabled     = [bool]$cfg.AlertDisconnectEnabled }     else { $cfg.AlertDisconnectEnabled     = $false }
+            if ($null -ne $cfg.AlertDisconnectSeconds)     { $cfg.AlertDisconnectSeconds     = [int]$cfg.AlertDisconnectSeconds }      else { $cfg.AlertDisconnectSeconds     = 30 }
+            if ($null -ne $cfg.AlertCooldownSeconds)       { $cfg.AlertCooldownSeconds       = [int]$cfg.AlertCooldownSeconds }        else { $cfg.AlertCooldownSeconds       = 60 }
             if ($null -ne $cfg.AutoHideFullscreen) { $cfg.AutoHideFullscreen = [bool]$cfg.AutoHideFullscreen } else { $cfg.AutoHideFullscreen = $true }
             if ($null -ne $cfg.ClickThrough)       { $cfg.ClickThrough       = [bool]$cfg.ClickThrough }       else { $cfg.ClickThrough       = $false }
             if ($null -ne $cfg.ShowTrayIcon)       { $cfg.ShowTrayIcon       = [bool]$cfg.ShowTrayIcon }       else { $cfg.ShowTrayIcon       = $false }
@@ -2947,6 +2967,138 @@ function Compute-ConnectionQualityScore {
         LossPct   = [Math]::Round($lossPct, 1)
         DnsMs     = $dnsMs
         LinkMbps  = [Math]::Round($linkMbps, 0)
+    }
+}
+
+# ------------------------------------------------------------------------------
+# 8d. Smart Alerts Engine (User-Defined Thresholds with Debounce & Cooldown)
+# ------------------------------------------------------------------------------
+$script:smartAlertState = @{
+    PingStreakSec       = 0.0
+    LowSpeedStreakSec   = 0.0
+    DisconnectStart     = $null
+    DisconnectNotified  = $false
+    LastFired           = @{}
+}
+$script:smartAlertLog = New-Object 'System.Collections.Generic.List[PSCustomObject]'
+$script:smartAlertWindow = $null
+$script:smartAlertLogRefreshAction = $null
+
+function Invoke-SmartAlertFire([string]$ruleKey, [string]$title, [string]$message, [string]$icon = 'Warning') {
+    $now = [DateTime]::Now
+    $cooldown = [Math]::Max(10, [int]$script:Config.AlertCooldownSeconds)
+    if ($script:smartAlertState.LastFired.ContainsKey($ruleKey)) {
+        if ($now.Subtract($script:smartAlertState.LastFired[$ruleKey]).TotalSeconds -lt $cooldown) {
+            return $false
+        }
+    }
+    $script:smartAlertState.LastFired[$ruleKey] = $now
+    $script:smartAlertLog.Insert(0, [PSCustomObject]@{
+        Time    = $now.ToString('HH:mm:ss')
+        Rule    = $title
+        Message = $message
+        Level   = $icon
+    })
+    while ($script:smartAlertLog.Count -gt 15) {
+        $script:smartAlertLog.RemoveAt($script:smartAlertLog.Count - 1)
+    }
+    Show-CapNotification "NetSpeedTaskbar - $title" $message $icon
+    if ($script:smartAlertLogRefreshAction) {
+        try { & $script:smartAlertLogRefreshAction } catch { }
+    }
+    return $true
+}
+
+function Evaluate-SmartAlerts {
+    param(
+        [double]$elapsedSec,
+        [double]$downBytesPerSec,
+        [bool]$hasActiveAdapter,
+        $qualityObj
+    )
+    if ($elapsedSec -le 0) { $elapsedSec = 1.0 }
+
+    # Determine whether internet is currently disconnected
+    $isDisconnected = (-not $hasActiveAdapter)
+    $disconnectReason = 'No Active Network Adapter'
+    if (-not $isDisconnected) {
+        if ($script:Config.HealthMonitorEnabled -and $script:healthData) {
+            if ($script:healthData.OverallState -eq 'Fail') {
+                $isDisconnected   = $true
+                $disconnectReason = $script:healthData.DetailStatus
+            }
+        } elseif ($null -ne $script:currentPing -and $script:currentPing -eq -1) {
+            $isDisconnected   = $true
+            $disconnectReason = 'Ping Target Unreachable'
+        }
+    }
+
+    # Rule 4: Internet disconnects for N seconds
+    if ($isDisconnected) {
+        if ($null -eq $script:smartAlertState.DisconnectStart) {
+            $script:smartAlertState.DisconnectStart    = [DateTime]::Now
+            $script:smartAlertState.DisconnectNotified = $false
+        }
+        $downSecs = [DateTime]::Now.Subtract($script:smartAlertState.DisconnectStart).TotalSeconds
+        if ($script:Config.AlertDisconnectEnabled -and -not $script:smartAlertState.DisconnectNotified) {
+            $reqSecs = [Math]::Max(5, [int]$script:Config.AlertDisconnectSeconds)
+            if ($downSecs -ge $reqSecs) {
+                $script:smartAlertState.DisconnectNotified = $true
+                $rounded = [int][Math]::Round($downSecs)
+                [void](Invoke-SmartAlertFire 'Disconnect' 'Internet Disconnected' "Disconnected for ${rounded}s ($disconnectReason)." 'Error')
+            }
+        }
+    } else {
+        if ($script:Config.AlertDisconnectEnabled -and $script:smartAlertState.DisconnectNotified) {
+            $totalDown = if ($script:smartAlertState.DisconnectStart) { [int][Math]::Round([DateTime]::Now.Subtract($script:smartAlertState.DisconnectStart).TotalSeconds) } else { 0 }
+            $script:smartAlertState.LastFired.Remove('DisconnectRestore')
+            [void](Invoke-SmartAlertFire 'DisconnectRestore' 'Internet Restored' "Connection is back online after ${totalDown}s outage." 'Info')
+        }
+        $script:smartAlertState.DisconnectStart    = $null
+        $script:smartAlertState.DisconnectNotified = $false
+    }
+
+    # Rule 1: Ping exceeds threshold (ms) for >= 3 consecutive seconds
+    if ($script:Config.AlertPingEnabled -and -not $isDisconnected -and $qualityObj -and $qualityObj.LatencyMs -ge 0) {
+        $pingThresh = [Math]::Max(10, [int]$script:Config.AlertPingThresholdMs)
+        if ($qualityObj.LatencyMs -gt $pingThresh) {
+            $script:smartAlertState.PingStreakSec += $elapsedSec
+            if ($script:smartAlertState.PingStreakSec -ge 3.0) {
+                [void](Invoke-SmartAlertFire 'HighPing' 'High Ping Alert' "Latency is $($qualityObj.LatencyMs) ms (threshold: > $pingThresh ms)." 'Warning')
+                $script:smartAlertState.PingStreakSec = 0.0
+            }
+        } else {
+            $script:smartAlertState.PingStreakSec = 0.0
+        }
+    } else {
+        $script:smartAlertState.PingStreakSec = 0.0
+    }
+
+    # Rule 2: Packet loss exceeds threshold (%) (requires >= 5 rolling samples)
+    if ($script:Config.AlertLossEnabled -and -not $isDisconnected -and $qualityObj -and $script:qualityPingHistory.Count -ge 5) {
+        $lossThresh = [Math]::Max(0.1, [double]$script:Config.AlertLossThresholdPct)
+        if ($qualityObj.LossPct -gt $lossThresh) {
+            [void](Invoke-SmartAlertFire 'PacketLoss' 'Packet Loss Alert' ("Packet loss reached {0:0.#}% (threshold: > {1:0.#}%)." -f $qualityObj.LossPct, $lossThresh) 'Warning')
+        }
+    }
+
+    # Rule 3: Download speed drops below threshold (Mbps) for >= 5 consecutive seconds
+    if ($script:Config.AlertLowSpeedEnabled -and -not $isDisconnected) {
+        $speedThreshMbps = [Math]::Max(0.1, [double]$script:Config.AlertLowSpeedThresholdMbps)
+        $downMbps        = ($downBytesPerSec * 8.0) / 1000000.0
+        $isActivelyDownloading = (-not $script:Config.AlertLowSpeedActiveOnly) -or ($downBytesPerSec -ge 51200.0) # >= 50 KB/s
+
+        if ($isActivelyDownloading -and $downMbps -lt $speedThreshMbps) {
+            $script:smartAlertState.LowSpeedStreakSec += $elapsedSec
+            if ($script:smartAlertState.LowSpeedStreakSec -ge 5.0) {
+                [void](Invoke-SmartAlertFire 'LowSpeed' 'Low Download Speed' ("Download speed dropped to {0:0.##} Mbps (threshold: < {1:0.##} Mbps)." -f $downMbps, $speedThreshMbps) 'Warning')
+                $script:smartAlertState.LowSpeedStreakSec = 0.0
+            }
+        } else {
+            $script:smartAlertState.LowSpeedStreakSec = 0.0
+        }
+    } else {
+        $script:smartAlertState.LowSpeedStreakSec = 0.0
     }
 }
 
