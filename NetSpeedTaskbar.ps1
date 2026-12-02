@@ -6153,6 +6153,7 @@ function Start-UnifiedDiagnostics {
 $script:appIconCache = @{}
 function Get-ProcessIconSource([string]$exeName) {
     if ([string]::IsNullOrWhiteSpace($exeName)) { return $null }
+    if ($null -eq $script:appIconCache) { $script:appIconCache = @{} }
     $key = $exeName.ToLower()
     if ($script:appIconCache.ContainsKey($key)) { return $script:appIconCache[$key] }
     $img = $null
@@ -7837,10 +7838,10 @@ function Show-UnifiedDashboardWindow {
                         $rxShare = [Math]::Max(0.0, ($ap.Rx / $maxAppBytes))
                         $txShare = [Math]::Max(0.0, ($ap.Tx / $maxAppBytes))
                         $remShare = [Math]::Max(0.0, 1.0 - ($rxShare + $txShare))
-                        $cRx = New-Object System.Windows.Controls.ColumnDefinition; $cRx.Width = New-Object System.Windows.GridLength($rxShare, [System.Windows.GridUnitType]::Star)
-                        $cTx = New-Object System.Windows.Controls.ColumnDefinition; $cTx.Width = New-Object System.Windows.GridLength($txShare, [System.Windows.GridUnitType]::Star)
-                        $cRm = New-Object System.Windows.Controls.ColumnDefinition; $cRm.Width = New-Object System.Windows.GridLength($remShare, [System.Windows.GridUnitType]::Star)
-                        $barGrid.ColumnDefinitions.Add($cRx); $barGrid.ColumnDefinitions.Add($cTx); $barGrid.ColumnDefinitions.Add($cRm)
+                        $colRx  = New-Object System.Windows.Controls.ColumnDefinition; $colRx.Width  = New-Object System.Windows.GridLength($rxShare,  [System.Windows.GridUnitType]::Star)
+                        $colTx  = New-Object System.Windows.Controls.ColumnDefinition; $colTx.Width  = New-Object System.Windows.GridLength($txShare,  [System.Windows.GridUnitType]::Star)
+                        $colRem = New-Object System.Windows.Controls.ColumnDefinition; $colRem.Width = New-Object System.Windows.GridLength($remShare, [System.Windows.GridUnitType]::Star)
+                        $barGrid.ColumnDefinitions.Add($colRx); $barGrid.ColumnDefinitions.Add($colTx); $barGrid.ColumnDefinitions.Add($colRem)
                         $bD = New-Object System.Windows.Controls.Border; $bD.Background = $barMint; [System.Windows.Controls.Grid]::SetColumn($bD, 0)
                         $bU = New-Object System.Windows.Controls.Border; $bU.Background = $barAmb;  [System.Windows.Controls.Grid]::SetColumn($bU, 1)
                         $barGrid.Children.Add($bD) | Out-Null; $barGrid.Children.Add($bU) | Out-Null
