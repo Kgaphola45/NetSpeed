@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     NetSpeedTaskbar - Windows 11 Native Network Speed Taskbar Widget
 .DESCRIPTION
@@ -815,6 +815,8 @@ $defaultConfig = @{
     Adapter            = 'Auto'            # Auto, All, or Specific Adapter Name
     SpeedUnit          = 'Bytes'           # Bytes, Bits
     PingTarget         = 'Gateway'         # Gateway (0 MB, free), 8.8.8.8, 1.1.1.1, Off, or custom IP
+    LastPingTarget     = 'Gateway'         # Remembered ping target when toggling Latency Monitoring off/on
+    PacketLossMonitoringEnabled = $true    # Enable/Disable rolling packet loss monitoring
     HealthMonitorEnabled = $true           # 3-layer Internet Health Monitor (Gateway, Internet, DNS)
     HealthInternetTarget = 'Auto'          # Auto (1.1.1.1 + 8.8.8.8), 1.1.1.1, 8.8.8.8, or custom IP
     HealthDnsHost        = 'dns.msftncsi.com' # Hostname used for live bypass-cache DNS resolution test
@@ -871,6 +873,8 @@ function Load-Config {
             $cfg.CapWarnPercent = [int]$cfg.CapWarnPercent
             $cfg.HealthMonitorEnabled = [bool]$cfg.HealthMonitorEnabled
             $cfg.HealthAlertEnabled   = [bool]$cfg.HealthAlertEnabled
+            if (-not $cfg.LastPingTarget) { $cfg.LastPingTarget = if ($cfg.PingTarget -and $cfg.PingTarget -notin 'Off','Disabled') { [string]$cfg.PingTarget } else { 'Gateway' } }
+            if ($null -ne $cfg.PacketLossMonitoringEnabled) { $cfg.PacketLossMonitoringEnabled = [bool]$cfg.PacketLossMonitoringEnabled } else { $cfg.PacketLossMonitoringEnabled = $true }
             if (-not $cfg.HealthInternetTarget) { $cfg.HealthInternetTarget = 'Auto' }
             if (-not $cfg.HealthDnsHost)        { $cfg.HealthDnsHost = 'dns.msftncsi.com' }
             if ($null -ne $cfg.AlertPingEnabled)           { $cfg.AlertPingEnabled           = [bool]$cfg.AlertPingEnabled }           else { $cfg.AlertPingEnabled           = $false }
@@ -2844,7 +2848,7 @@ function Compute-ConnectionQualityScore {
     foreach ($v in $script:qualityPingHistory) {
         if ($v -lt 0) { $lostCount++ } else { $goodRtts.Add($v) }
     }
-    $lossPct = if ($totalSamples -gt 0) { ($lostCount / [double]$totalSamples) * 100.0 } else { 0.0 }
+    $lossPct = if ($script:Config.PacketLossMonitoringEnabled -and $totalSamples -gt 0) { ($lostCount / [double]$totalSamples) * 100.0 } else { 0.0 }
 
     $jitterMs = -1.0
     if ($goodRtts.Count -ge 2) {
@@ -5120,6 +5124,605 @@ $menuAnalytics = New-Object System.Windows.Controls.MenuItem
 $menuAnalytics.Header = 'Advanced Analytics...'
 $menuAnalytics.Add_Click({ Show-AdvancedAnalyticsWindow 'Bandwidth' })
 $menu.Items.Add($menuAnalytics) | Out-Null
+
+# ------------------------------------------------------------------------------
+# 9e. On-Demand Async Network Diagnostics Suite, Flush DNS, Public IP & About
+# ------------------------------------------------------------------------------
+$script:diagWindow     = $null
+$script:diagPs         = $null
+$script:diagAsync      = $null
+$script:diagPollTimer  = $null
+$script:diagCancelFlag = $false
+$script:publicIpPs     = $null
+$script:publicIpAsync  = $null
+$script:cachedPublicIp = $null
+
+function Stop-RunningDiagnostics {
+    $script:diagCancelFlag = $true
+    if ($script:diagPollTimer) {
+        try { $script:diagPollTimer.Stop() } catch { }
+        $script:diagPollTimer = $null
+    }
+    if ($script:diagPs) {
+        try { $script:diagPs.Stop() } catch { }
+        try { $script:diagPs.Dispose() } catch { }
+        $script:diagPs    = $null
+        $script:diagAsync = $null
+    }
+}
+
+function Invoke-FlushDnsCache {
+    try {
+        $ps = [powershell]::Create()
+        [void]$ps.AddScript({
+            $p = New-Object System.Diagnostics.Process
+            $p.StartInfo.FileName               = 'ipconfig.exe'
+            $p.StartInfo.Arguments              = '/flushdns'
+            $p.StartInfo.UseShellExecute        = $false
+            $p.StartInfo.CreateNoWindow         = $true
+            $p.StartInfo.RedirectStandardOutput = $true
+            $p.StartInfo.RedirectStandardError  = $true
+            [void]$p.Start()
+            $out = $p.StandardOutput.ReadToEnd()
+            $p.WaitForExit(5000) | Out-Null
+            return @{ Code = $p.ExitCode; Output = $out.Trim() }
+        })
+        $ar = $ps.BeginInvoke()
+        $t = New-Object System.Windows.Threading.DispatcherTimer
+        $t.Interval = [TimeSpan]::FromMilliseconds(150)
+        $t.Add_Tick({
+            if ($ar.IsCompleted) {
+                $t.Stop()
+                try {
+                    $r = ($ps.EndInvoke($ar))[0]
+                    if ($r -and $r.Code -eq 0) {
+                        Show-CapNotification 'NetSpeedTaskbar - DNS Flushed' 'Windows DNS Resolver Cache was successfully flushed.' 'Info'
+                        Add-NetworkEvent 'Info' 'Tools' 'Flushed Windows DNS Resolver Cache.'
+                    } else {
+                        Show-CapNotification 'NetSpeedTaskbar - Flush DNS' 'Could not flush DNS cache.' 'Warning'
+                    }
+                } catch { }
+                finally { $ps.Dispose() }
+            }
+        })
+        $t.Start()
+    } catch { }
+}
+
+function Start-PublicIpLookup([System.Windows.Controls.MenuItem]$targetMenuItem) {
+    if ($script:publicIpPs) { return }
+    if ($targetMenuItem) { $targetMenuItem.Header = 'Public IP: Fetching...' }
+    try {
+        $ps = [powershell]::Create()
+        [void]$ps.AddScript({
+            [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12
+            $urls = @('https://api.ipify.org', 'https://icanhazip.com')
+            foreach ($u in $urls) {
+                try {
+                    $wc = New-Object System.Net.WebClient
+                    $wc.Headers.Add('User-Agent', 'NetSpeedTaskbar/2.0')
+                    $ip = $wc.DownloadString($u).Trim()
+                    $wc.Dispose()
+                    if ($ip -match '^[0-9a-fA-F:\.]+$') { return $ip }
+                } catch { }
+            }
+            return ''
+        })
+        $script:publicIpPs    = $ps
+        $script:publicIpAsync = $ps.BeginInvoke()
+
+        $pt = New-Object System.Windows.Threading.DispatcherTimer
+        $pt.Interval = [TimeSpan]::FromMilliseconds(150)
+        $pt.Add_Tick({
+            if ($script:publicIpAsync -and $script:publicIpAsync.IsCompleted) {
+                $pt.Stop()
+                try {
+                    $res = ($script:publicIpPs.EndInvoke($script:publicIpAsync))[0]
+                    if (-not [string]::IsNullOrWhiteSpace($res)) {
+                        $script:cachedPublicIp = $res
+                        if ($targetMenuItem) { $targetMenuItem.Header = "Public IP: $res (Click to Copy)" }
+                    } else {
+                        if ($targetMenuItem) { $targetMenuItem.Header = 'Public IP: Lookup Failed (Retry)' }
+                    }
+                } catch {
+                    if ($targetMenuItem) { $targetMenuItem.Header = 'Public IP: Lookup Failed (Retry)' }
+                } finally {
+                    if ($script:publicIpPs) { $script:publicIpPs.Dispose() }
+                    $script:publicIpPs    = $null
+                    $script:publicIpAsync = $null
+                }
+            }
+        })
+        $pt.Start()
+    } catch {
+        if ($targetMenuItem) { $targetMenuItem.Header = 'Public IP: Lookup Failed' }
+    }
+}
+
+function Show-AboutWindow {
+    $aboutXaml = @"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="About NetSpeedTaskbar"
+        Width="420" Height="315"
+        ResizeMode="NoResize"
+        WindowStartupLocation="CenterScreen"
+        Background="#181818"
+        Foreground="#F2F2F2"
+        FontFamily="Segoe UI Variable Text, Segoe UI">
+    <Grid Margin="20,18">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <StackPanel Grid.Row="0" Margin="0,0,0,12">
+            <TextBlock Text="NetSpeedTaskbar" FontSize="20" FontWeight="SemiBold" Foreground="#FFFFFF"/>
+            <TextBlock Text="Windows 11 Native Edition  ·  Version 2.0.0" FontSize="11.5" Foreground="#38E1B0" Margin="0,2,0,0"/>
+        </StackPanel>
+        <Border Grid.Row="1" Background="#222222" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="8" Padding="14,11">
+            <StackPanel>
+                <TextBlock Text="Lightweight, zero-dependency Windows 11 taskbar network monitor with real-time throughput, 3-layer Internet Health diagnostics, Connection Quality Score, Wi-Fi WLAN analytics, per-app usage history, data caps, and smart alerts." TextWrapping="Wrap" FontSize="11.5" Foreground="#D0E0F0" LineHeight="18"/>
+                <TextBlock Text="Author: Emmanuel Kgaphola" FontSize="11" Foreground="#8FA3B8" Margin="0,12,0,2"/>
+                <TextBlock Name="AboutConfigPath" Text="Config: %APPDATA%\NetSpeedTaskbar" FontSize="10.5" Foreground="#6C7F94" TextTrimming="CharacterEllipsis"/>
+            </StackPanel>
+        </Border>
+        <Grid Grid.Row="2" Margin="0,14,0,0">
+            <Button Name="BtnAboutOpenCfg" Content="Open Config Folder" Background="#252525" Foreground="#D0E0F0" BorderBrush="#2EFFFFFF" BorderThickness="1" Padding="12,5" FontSize="11.5" HorizontalAlignment="Left" Cursor="Hand"/>
+            <Button Name="BtnAboutClose"   Content="Close"              Background="#2B4C7E" Foreground="#FFFFFF" BorderBrush="#60CDFF"   BorderThickness="1" Padding="18,5" FontSize="11.5" HorizontalAlignment="Right" Cursor="Hand"/>
+        </Grid>
+    </Grid>
+</Window>
+"@
+    $r = [System.Xml.XmlReader]::Create([System.IO.StringReader]::new($aboutXaml))
+    $aw = [System.Windows.Markup.XamlReader]::Load($r)
+    $aw.FindName('AboutConfigPath').Text = "Config: $configDir"
+    $aw.FindName('BtnAboutOpenCfg').Add_Click({ try { Start-Process explorer.exe $configDir } catch { } })
+    $aw.FindName('BtnAboutClose').Add_Click({ $aw.Close() })
+    $aw.Show()
+}
+
+function Show-NetworkDiagnosticsWindow {
+    param(
+        [string]$TestType = 'Full', # Full, Internet, Gateway, Latency, PacketLoss, Dns, Traceroute
+        [string]$CustomTarget = ''
+    )
+
+    # Prompt for Traceroute target if requested without target
+    if ($TestType -eq 'Traceroute' -and [string]::IsNullOrWhiteSpace($CustomTarget)) {
+        $defHost = if ($script:Config.HealthInternetTarget -and $script:Config.HealthInternetTarget -ne 'Auto') { $script:Config.HealthInternetTarget } else { '1.1.1.1' }
+        $inTarget = [Microsoft.VisualBasic.Interaction]::InputBox(
+            "Enter destination IP address or hostname for Traceroute:`n(e.g. 1.1.1.1, 8.8.8.8, cloudflare.com)",
+            "NetSpeedTaskbar - Traceroute",
+            $defHost
+        )
+        if ([string]::IsNullOrWhiteSpace($inTarget)) { return }
+        $CustomTarget = $inTarget.Trim()
+    }
+
+    Stop-RunningDiagnostics
+    if ($script:diagWindow -and $script:diagWindow.IsLoaded) {
+        try { $script:diagWindow.Close() } catch { }
+    }
+
+    $diagXaml = @"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="NetSpeedTaskbar - Network Diagnostics"
+        Width="600" Height="500"
+        MinWidth="500" MinHeight="380"
+        WindowStartupLocation="CenterScreen"
+        Background="#181818"
+        Foreground="#F2F2F2"
+        FontFamily="Segoe UI Variable Text, Segoe UI"
+        SnapsToDevicePixels="True">
+    <Window.Resources>
+        <Style x:Key="DiagBtn" TargetType="Button">
+            <Setter Property="Background" Value="#252525"/>
+            <Setter Property="Foreground" Value="#F2F2F2"/>
+            <Setter Property="BorderBrush" Value="#2EFFFFFF"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="12,5"/>
+            <Setter Property="FontSize" Value="11.5"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#343434"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+    <Grid Margin="18,16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <Grid Grid.Row="0" Margin="0,0,0,10">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <StackPanel Grid.Column="0">
+                <TextBlock Name="DiagTitle"    Text="Network Diagnostics" FontSize="17" FontWeight="SemiBold" Foreground="#FFFFFF"/>
+                <TextBlock Name="DiagSubtitle" Text="Running asynchronous diagnostics..." FontSize="11" Foreground="#8FA3B8" Margin="0,2,0,0"/>
+            </StackPanel>
+            <Border Name="DiagOverallBadge" Grid.Column="1" Background="#26808080" BorderBrush="#66808080" BorderThickness="1" CornerRadius="10" Padding="10,4" VerticalAlignment="Center">
+                <TextBlock Name="DiagOverallText" Text="Running..." FontSize="11" FontWeight="SemiBold" Foreground="#D0E0F0"/>
+            </Border>
+        </Grid>
+
+        <!-- Progress Bar -->
+        <ProgressBar Name="DiagProgress" Grid.Row="1" Height="4" IsIndeterminate="True" Background="#24FFFFFF" Foreground="#38E1B0" BorderThickness="0" Margin="0,0,0,10"/>
+
+        <!-- Results Cards -->
+        <Border Grid.Row="2" Background="#1E1E1E" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="8" Padding="8">
+            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                <StackPanel Name="DiagResultsPanel"/>
+            </ScrollViewer>
+        </Border>
+
+        <!-- Footer -->
+        <Grid Grid.Row="3" Margin="0,12,0,0">
+            <StackPanel Orientation="Horizontal">
+                <Button Name="BtnDiagRerun"  Content="Re-Run"      Style="{StaticResource DiagBtn}" Margin="0,0,8,0"/>
+                <Button Name="BtnDiagCancel" Content="Cancel"      Style="{StaticResource DiagBtn}" Margin="0,0,8,0"/>
+                <Button Name="BtnDiagCopy"   Content="Copy Report" Style="{StaticResource DiagBtn}"/>
+            </StackPanel>
+            <Button Name="BtnDiagClose" Content="Close" Style="{StaticResource DiagBtn}" Padding="18,5" HorizontalAlignment="Right"/>
+        </Grid>
+    </Grid>
+</Window>
+"@
+
+    $dReader = [System.Xml.XmlReader]::Create([System.IO.StringReader]::new($diagXaml))
+    $dWin = [System.Windows.Markup.XamlReader]::Load($dReader)
+    $script:diagWindow = $dWin
+
+    $diagTitle        = $dWin.FindName('DiagTitle')
+    $diagSubtitle     = $dWin.FindName('DiagSubtitle')
+    $diagOverallBadge = $dWin.FindName('DiagOverallBadge')
+    $diagOverallText  = $dWin.FindName('DiagOverallText')
+    $diagProgress     = $dWin.FindName('DiagProgress')
+    $diagResultsPanel = $dWin.FindName('DiagResultsPanel')
+    $btnDiagRerun     = $dWin.FindName('BtnDiagRerun')
+    $btnDiagCancel    = $dWin.FindName('BtnDiagCancel')
+    $btnDiagCopy      = $dWin.FindName('BtnDiagCopy')
+    $btnDiagClose     = $dWin.FindName('BtnDiagClose')
+
+    $titleMap = @{
+        'Full'       = 'Full Network Diagnostics'
+        'Internet'   = 'Internet Connection Test'
+        'Gateway'    = 'Gateway Ping Test'
+        'Latency'    = 'Internet Latency Test'
+        'PacketLoss' = 'Packet Loss Test (10 Packets)'
+        'Dns'        = 'DNS Resolution Test'
+        'Traceroute' = "Traceroute to $CustomTarget"
+    }
+    $diagTitle.Text = if ($titleMap.ContainsKey($TestType)) { $titleMap[$TestType] } else { 'Network Diagnostics' }
+
+    # Snapshot current interface info on main thread
+    $activeIfaces = Get-TargetInterfaces
+    $adapterName  = if ($activeIfaces.Count -gt 0) { "$($activeIfaces[0].Name) ($($activeIfaces[0].Description))" } else { '' }
+    $hasAdapter   = ($activeIfaces.Count -gt 0)
+    $gwIp = ''
+    if ($hasAdapter) {
+        try {
+            $g = $activeIfaces[0].GetIPProperties().GatewayAddresses | Where-Object { $_.Address.ToString() -ne '0.0.0.0' -and $_.Address.ToString() -ne '::' }
+            if ($g) { $gwIp = $g[0].Address.ToString() }
+        } catch { }
+    }
+    $extTarget = if ($script:Config.HealthInternetTarget -and $script:Config.HealthInternetTarget -ne 'Auto') { [string]$script:Config.HealthInternetTarget } else { '1.1.1.1' }
+    $dnsHost   = if ($script:Config.HealthDnsHost) { [string]$script:Config.HealthDnsHost } else { 'dns.msftncsi.com' }
+
+    $script:lastDiagResults = @()
+
+    $addResultCard = {
+        param($item)
+        $cBg = $brushConverter.ConvertFromString('#252525')
+        $cBd = $brushConverter.ConvertFromString('#20FFFFFF')
+        $statusColor = switch ($item.Status) {
+            'Healthy'  { '#38E1B0' }
+            'Warning'  { '#FFA447' }
+            'Failure'  { '#FF4D4D' }
+            default    { '#808080' }
+        }
+        $sBrush = $brushConverter.ConvertFromString($statusColor)
+
+        $card = New-Object System.Windows.Controls.Border
+        $card.Background = $cBg; $card.BorderBrush = $cBd; $card.BorderThickness = New-Object System.Windows.Thickness(1)
+        $card.CornerRadius = New-Object System.Windows.CornerRadius(6)
+        $card.Padding = New-Object System.Windows.Thickness(11, 8, 11, 8)
+        $card.Margin  = New-Object System.Windows.Thickness(2, 3, 2, 3)
+
+        $sp = New-Object System.Windows.Controls.StackPanel
+        $g = New-Object System.Windows.Controls.Grid
+        $g.ColumnDefinitions.Add((New-Object System.Windows.Controls.ColumnDefinition))
+        $c2 = New-Object System.Windows.Controls.ColumnDefinition; $c2.Width = [System.Windows.GridLength]::Auto
+        $g.ColumnDefinitions.Add($c2)
+
+        $left = New-Object System.Windows.Controls.StackPanel; $left.Orientation = [System.Windows.Controls.Orientation]::Horizontal
+        $dot = New-Object System.Windows.Shapes.Ellipse; $dot.Width = 7; $dot.Height = 7; $dot.Fill = $sBrush; $dot.Margin = New-Object System.Windows.Thickness(0,1,7,0); $dot.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+        $tName = New-Object System.Windows.Controls.TextBlock; $tName.Text = $item.Name; $tName.FontSize = 12; $tName.FontWeight = [System.Windows.FontWeights]::SemiBold; $tName.Foreground = $brushConverter.ConvertFromString('#FFFFFF')
+        $left.Children.Add($dot) | Out-Null; $left.Children.Add($tName) | Out-Null
+        [System.Windows.Controls.Grid]::SetColumn($left, 0)
+        $g.Children.Add($left) | Out-Null
+
+        $rightTxt = if ($item.ResponseTime) { "$($item.Status)  ·  $($item.ResponseTime)" } else { $item.Status }
+        $tStat = New-Object System.Windows.Controls.TextBlock; $tStat.Text = $rightTxt; $tStat.FontSize = 11; $tStat.FontWeight = [System.Windows.FontWeights]::SemiBold; $tStat.Foreground = $sBrush
+        [System.Windows.Controls.Grid]::SetColumn($tStat, 1)
+        $g.Children.Add($tStat) | Out-Null
+        $sp.Children.Add($g) | Out-Null
+
+        if ($item.Info) {
+            $tInfo = New-Object System.Windows.Controls.TextBlock
+            $tInfo.Text = $item.Info; $tInfo.FontSize = 10.5; $tInfo.Foreground = $brushConverter.ConvertFromString('#B2C4D4')
+            $tInfo.TextWrapping = [System.Windows.TextWrapping]::Wrap; $tInfo.Margin = New-Object System.Windows.Thickness(14, 4, 0, 0)
+            $sp.Children.Add($tInfo) | Out-Null
+        }
+        $card.Child = $sp
+        $diagResultsPanel.Children.Add($card) | Out-Null
+    }
+
+    $script:diagCancelFlag = $false
+    $btnDiagCancel.IsEnabled = $true
+    $btnDiagRerun.IsEnabled  = $false
+
+    $ps = [powershell]::Create()
+    [void]$ps.AddScript({
+        param([string]$testType, [bool]$hasAdapter, [string]$adapterName, [string]$gwIp, [string]$extTarget, [string]$dnsHost, [string]$customTarget)
+
+        $results = New-Object 'System.Collections.Generic.List[PSCustomObject]'
+
+        function Run-PingBurst([string]$hostIp, [int]$count, [int]$timeoutMs) {
+            $p = [System.Net.NetworkInformation.Ping]::new()
+            $rtts = New-Object 'System.Collections.Generic.List[int]'
+            $sent = 0; $lost = 0; $lastErr = ''
+            try {
+                for ($i = 0; $i -lt $count; $i++) {
+                    $sent++
+                    try {
+                        $rep = $p.Send($hostIp, $timeoutMs)
+                        if ($rep.Status -eq [System.Net.NetworkInformation.IPStatus]::Success) {
+                            $rtts.Add([int]$rep.RoundtripTime)
+                        } else {
+                            $lost++; $lastErr = $rep.Status.ToString()
+                        }
+                    } catch {
+                        $lost++; $lastErr = 'Error'
+                    }
+                    if ($i -lt ($count - 1)) { Start-Sleep -Milliseconds 120 }
+                }
+            } finally { $p.Dispose() }
+            $lossPct = if ($sent -gt 0) { [Math]::Round(($lost / [double]$sent) * 100.0, 1) } else { 100.0 }
+            $min = -1; $avg = -1; $max = -1; $jit = 0
+            if ($rtts.Count -gt 0) {
+                $min = ($rtts | Measure-Object -Minimum).Minimum
+                $max = ($rtts | Measure-Object -Maximum).Maximum
+                $avg = [int][Math]::Round(($rtts | Measure-Object -Average).Average)
+                if ($rtts.Count -ge 2) {
+                    $ds = 0.0
+                    for ($j = 1; $j -lt $rtts.Count; $j++) { $ds += [Math]::Abs($rtts[$j] - $rtts[$j - 1]) }
+                    $jit = [int][Math]::Round($ds / ($rtts.Count - 1))
+                }
+            }
+            return @{ Sent = $sent; Recv = ($sent - $lost); Lost = $lost; LossPct = $lossPct; Min = $min; Avg = $avg; Max = $max; Jitter = $jit; LastErr = $lastErr }
+        }
+
+        function Run-DnsCheck([string]$hostName) {
+            $sw = [System.Diagnostics.Stopwatch]::StartNew()
+            $code = [Win32]::ProbeDns($hostName)
+            $sw.Stop()
+            $ips = @()
+            if ($code -eq 0) {
+                try { $ips = @([System.Net.Dns]::GetHostAddresses($hostName) | Select-Object -First 3 | ForEach-Object { $_.IPAddressToString }) } catch { }
+            }
+            return @{ Ok = ($code -eq 0); Code = $code; Ms = [int]$sw.ElapsedMilliseconds; Ips = ($ips -join ', ') }
+        }
+
+        if ($testType -eq 'Full' -or $testType -eq 'Internet') {
+            # Step 1: Active Adapter
+            if ($hasAdapter) {
+                $results.Add([PSCustomObject]@{ Name = '1. Active Network Adapter'; Status = 'Healthy'; ResponseTime = 'Connected'; Info = $adapterName })
+            } else {
+                $results.Add([PSCustomObject]@{ Name = '1. Active Network Adapter'; Status = 'Failure'; ResponseTime = 'Disconnected'; Info = 'No active physical network adapter detected.' })
+            }
+        }
+
+        if ($testType -eq 'Full' -or $testType -eq 'Gateway' -or $testType -eq 'Internet') {
+            $label = if ($testType -eq 'Full') { '2. Default Gateway Ping' } else { 'Gateway Ping Test' }
+            if (-not $hasAdapter -or [string]::IsNullOrWhiteSpace($gwIp)) {
+                $results.Add([PSCustomObject]@{ Name = $label; Status = 'Failure'; ResponseTime = '--'; Info = 'No default gateway configured (check Wi-Fi/Ethernet or DHCP).' })
+            } else {
+                $cnt = if ($testType -eq 'Gateway') { 4 } else { 2 }
+                $r = Run-PingBurst $gwIp $cnt 1000
+                if ($r.Recv -gt 0) {
+                    $st = if ($r.Avg -gt 50 -or $r.Lost -gt 0) { 'Warning' } else { 'Healthy' }
+                    $results.Add([PSCustomObject]@{ Name = $label; Status = $st; ResponseTime = "$($r.Avg) ms"; Info = "Target: $gwIp | Min/Avg/Max: $($r.Min)/$($r.Avg)/$($r.Max) ms | Loss: $($r.LossPct)%" })
+                } else {
+                    $results.Add([PSCustomObject]@{ Name = $label; Status = 'Failure'; ResponseTime = 'Timeout'; Info = "Gateway $gwIp did not respond ($($r.LastErr)). Router/Wi-Fi may be unreachable or blocking ICMP." })
+                }
+            }
+        }
+
+        if ($testType -eq 'Full' -or $testType -eq 'Internet') {
+            $label = if ($testType -eq 'Full') { '3. External Internet Connectivity' } else { 'Internet Connectivity Test' }
+            $r = Run-PingBurst $extTarget 2 1400
+            $used = $extTarget
+            if ($r.Recv -eq 0 -and $extTarget -eq '1.1.1.1') {
+                $r2 = Run-PingBurst '8.8.8.8' 2 1400
+                if ($r2.Recv -gt 0) { $r = $r2; $used = '8.8.8.8' }
+            }
+            if ($r.Recv -gt 0) {
+                $st = if ($r.Avg -gt 150) { 'Warning' } else { 'Healthy' }
+                $results.Add([PSCustomObject]@{ Name = $label; Status = $st; ResponseTime = "$($r.Avg) ms"; Info = "Reached external host $used directly (bypassing DNS)." })
+            } else {
+                $results.Add([PSCustomObject]@{ Name = $label; Status = 'Failure'; ResponseTime = 'Failed'; Info = "Could not reach external target $used ($($r.LastErr)). ISP / Modem WAN may be down." })
+            }
+        }
+
+        if ($testType -eq 'Full' -or $testType -eq 'Dns' -or $testType -eq 'Internet') {
+            $label = if ($testType -eq 'Full') { '4. DNS Resolution' } else { 'DNS Resolution Test' }
+            $d = Run-DnsCheck $dnsHost
+            if ($d.Ok) {
+                $st = if ($d.Ms -gt 200) { 'Warning' } else { 'Healthy' }
+                $results.Add([PSCustomObject]@{ Name = $label; Status = $st; ResponseTime = "$($d.Ms) ms"; Info = "Resolved $dnsHost -> $($d.Ips) (live bypass-cache query)." })
+            } else {
+                $results.Add([PSCustomObject]@{ Name = $label; Status = 'Failure'; ResponseTime = "$($d.Ms) ms"; Info = "Failed to resolve $dnsHost (Win32 DNS error $($d.Code)). Try flushing DNS or switching DNS servers." })
+            }
+        }
+
+        if ($testType -eq 'Full' -or $testType -eq 'Latency') {
+            $label = if ($testType -eq 'Full') { '5. Latency & Jitter Measurement' } else { 'Internet Latency Test (4 Packets)' }
+            $r = Run-PingBurst $extTarget 4 1400
+            if ($r.Recv -gt 0) {
+                $st = if ($r.Avg -ge 150 -or $r.Jitter -ge 35) { 'Warning' } else { 'Healthy' }
+                $results.Add([PSCustomObject]@{ Name = $label; Status = $st; ResponseTime = "$($r.Avg) ms"; Info = "Target: $extTarget | Min: $($r.Min) ms · Avg: $($r.Avg) ms · Max: $($r.Max) ms · Jitter: $($r.Jitter) ms" })
+            } else {
+                $results.Add([PSCustomObject]@{ Name = $label; Status = 'Failure'; ResponseTime = 'Timeout'; Info = "No replies received from $extTarget ($($r.LastErr))." })
+            }
+        }
+
+        if ($testType -eq 'Full' -or $testType -eq 'PacketLoss') {
+            $label = if ($testType -eq 'Full') { '6. Packet Loss Measurement' } else { 'Packet Loss Test (10 Packets)' }
+            $cnt = if ($testType -eq 'PacketLoss') { 10 } else { 8 }
+            $r = Run-PingBurst $extTarget $cnt 1200
+            $st = if ($r.LossPct -eq 0) { 'Healthy' } elseif ($r.LossPct -lt 10) { 'Warning' } else { 'Failure' }
+            $results.Add([PSCustomObject]@{ Name = $label; Status = $st; ResponseTime = "$($r.LossPct)% loss"; Info = "Target: $extTarget | Sent: $($r.Sent) · Received: $($r.Recv) · Lost: $($r.Lost)" })
+        }
+
+        if ($testType -eq 'Traceroute') {
+            $p = [System.Net.NetworkInformation.Ping]::new()
+            $buf = [System.Text.Encoding]::ASCII.GetBytes('NetSpeedTrace1234567890123456789')
+            try {
+                $maxHops = 18
+                for ($ttl = 1; $ttl -le $maxHops; $ttl++) {
+                    $opts = New-Object System.Net.NetworkInformation.PingOptions($ttl, $true)
+                    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+                    $rep = $null
+                    try { $rep = $p.Send($customTarget, 1200, $buf, $opts) } catch { }
+                    $sw.Stop()
+                    if ($rep -and ($rep.Status -eq [System.Net.NetworkInformation.IPStatus]::Success -or $rep.Status -eq [System.Net.NetworkInformation.IPStatus]::TtlExpired)) {
+                        $addr = if ($rep.Address) { $rep.Address.ToString() } else { '*' }
+                        $rtt  = [int]$sw.ElapsedMilliseconds
+                        $isFinal = ($rep.Status -eq [System.Net.NetworkInformation.IPStatus]::Success)
+                        $results.Add([PSCustomObject]@{
+                            Name         = "Hop $ttl" + $(if ($isFinal) { ' (Destination)' } else { '' })
+                            Status       = if ($isFinal) { 'Healthy' } elseif ($rtt -gt 150) { 'Warning' } else { 'Healthy' }
+                            ResponseTime = "$rtt ms"
+                            Info         = "Router / Node: $addr"
+                        })
+                        if ($isFinal) { break }
+                    } else {
+                        $results.Add([PSCustomObject]@{
+                            Name         = "Hop $ttl"
+                            Status       = 'Disabled'
+                            ResponseTime = '* ms'
+                            Info         = 'Request timed out (hop did not return ICMP TTL exceeded).'
+                        })
+                    }
+                }
+            } finally { $p.Dispose() }
+        }
+
+        return @($results)
+    }).AddArgument($TestType).AddArgument($hasAdapter).AddArgument($adapterName).AddArgument($gwIp).AddArgument($extTarget).AddArgument($dnsHost).AddArgument($CustomTarget)
+
+    $script:diagPs    = $ps
+    $script:diagAsync = $ps.BeginInvoke()
+
+    $poll = New-Object System.Windows.Threading.DispatcherTimer
+    $poll.Interval = [TimeSpan]::FromMilliseconds(150)
+    $poll.Add_Tick({
+        if ($script:diagAsync -and $script:diagAsync.IsCompleted) {
+            $poll.Stop()
+            $script:diagPollTimer = $null
+            $diagProgress.IsIndeterminate = $false
+            $diagProgress.Value = 100
+            $btnDiagCancel.IsEnabled = $false
+            $btnDiagRerun.IsEnabled  = $true
+
+            try {
+                $res = @($script:diagPs.EndInvoke($script:diagAsync))
+                $script:lastDiagResults = $res
+                $diagResultsPanel.Children.Clear()
+
+                $failCnt = 0; $warnCnt = 0
+                foreach ($item in $res) {
+                    if ($null -eq $item) { continue }
+                    if ($item.Status -eq 'Failure') { $failCnt++ }
+                    elseif ($item.Status -eq 'Warning') { $warnCnt++ }
+                    & $addResultCard $item
+                }
+
+                $diagSubtitle.Text = "Completed at $([DateTime]::Now.ToString('HH:mm:ss'))  ·  $($res.Count) check(s)"
+                if ($failCnt -gt 0) {
+                    $diagOverallText.Text        = "$failCnt Issue(s) Found"
+                    $diagOverallBadge.Background  = $brushConverter.ConvertFromString('#26FF4D4D')
+                    $diagOverallBadge.BorderBrush = $brushConverter.ConvertFromString('#80FF4D4D')
+                    $diagOverallText.Foreground   = $brushConverter.ConvertFromString('#FF6B7A')
+                    Add-NetworkEvent 'Error' 'Diagnostics' "$($diagTitle.Text): $failCnt failure(s) detected."
+                } elseif ($warnCnt -gt 0) {
+                    $diagOverallText.Text        = "$warnCnt Warning(s)"
+                    $diagOverallBadge.Background  = $brushConverter.ConvertFromString('#26FFA447')
+                    $diagOverallBadge.BorderBrush = $brushConverter.ConvertFromString('#80FFA447')
+                    $diagOverallText.Foreground   = $brushConverter.ConvertFromString('#FFA447')
+                    Add-NetworkEvent 'Warning' 'Diagnostics' "$($diagTitle.Text): $warnCnt warning(s)."
+                } else {
+                    $diagOverallText.Text        = 'All Passed'
+                    $diagOverallBadge.Background  = $brushConverter.ConvertFromString('#2638E1B0')
+                    $diagOverallBadge.BorderBrush = $brushConverter.ConvertFromString('#8038E1B0')
+                    $diagOverallText.Foreground   = $brushConverter.ConvertFromString('#38E1B0')
+                    Add-NetworkEvent 'Info' 'Diagnostics' "$($diagTitle.Text): All checks healthy."
+                }
+            } catch {
+                $diagOverallText.Text = 'Cancelled'
+            } finally {
+                if ($script:diagPs) { $script:diagPs.Dispose(); $script:diagPs = $null; $script:diagAsync = $null }
+            }
+        }
+    })
+    $script:diagPollTimer = $poll
+    $poll.Start()
+
+    $btnDiagCancel.Add_Click({
+        Stop-RunningDiagnostics
+        $diagProgress.IsIndeterminate = $false
+        $diagOverallText.Text = 'Cancelled'
+        $diagSubtitle.Text    = 'Diagnostic cancelled by user.'
+        $btnDiagCancel.IsEnabled = $false
+        $btnDiagRerun.IsEnabled  = $true
+    })
+    $btnDiagRerun.Add_Click({ Show-NetworkDiagnosticsWindow -TestType $TestType -CustomTarget $CustomTarget })
+    $btnDiagCopy.Add_Click({
+        try {
+            $lines = @("NetSpeedTaskbar - $($diagTitle.Text) ($([DateTime]::Now.ToString('yyyy-MM-dd HH:mm:ss')))", "------------------------------------------------------------")
+            foreach ($r in $script:lastDiagResults) {
+                $lines += ("[{0}] {1} ({2}) - {3}" -f $r.Status, $r.Name, $r.ResponseTime, $r.Info)
+            }
+            [System.Windows.Clipboard]::SetText(($lines -join "`r`n"))
+            $diagSubtitle.Text = 'Diagnostic report copied to clipboard.'
+        } catch { }
+    })
+    $btnDiagClose.Add_Click({ $dWin.Close() })
+    $dWin.Add_Closed({
+        Stop-RunningDiagnostics
+        $script:diagWindow = $null
+    })
+
+    $dWin.Show()
+}
 
 # Top Consumers Submenu (Which app is using bandwidth)
 $menuTopConsumers = New-Object System.Windows.Controls.MenuItem
