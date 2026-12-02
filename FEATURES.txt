@@ -69,20 +69,63 @@ bandwidth consumers, latency monitoring, and data cap alerts.
 
 
 --------------------------------------------------------------------------------
-4. RICH HOVER CARD (FLUENT DARK TOOLTIP)
+4. INTERNET HEALTH MONITOR (3-LAYER DIAGNOSTICS)
+--------------------------------------------------------------------------------
+Monitors three separate connectivity layers in parallel on a non-blocking
+background thread every ~5 seconds, and displays exactly what is failing
+instead of simply showing "Offline":
+- Layer 1 - Gateway Connectivity:
+  Pings your local default gateway/router IP to verify Wi-Fi or Ethernet link
+  health and detect DHCP/router issues.
+- Layer 2 - Internet Connectivity:
+  Pings external IP addresses directly (bypassing DNS) with automatic failover
+  between Cloudflare (1.1.1.1) and Google (8.8.8.8), or a single/custom IP.
+- Layer 3 - DNS Resolution:
+  Performs a live Win32 DNS query (bypassing the Windows DNS client cache)
+  against dns.msftncsi.com (or cloudflare.com, google.com, or a custom domain)
+  to verify domain resolution works in real time.
+- Exact Failure Diagnosis (Never Just "Offline"):
+  Clearly identifies the root cause in the hover card, header badge, and
+  right-click menu:
+  * Healthy (all 3 layers passing)
+  * DNS Resolution Failed (Gateway & Internet OK, DNS broken)
+  * No Internet (ISP / Modem Down) (Gateway OK, Internet & DNS failing)
+  * Gateway Unreachable (Router/Wi-Fi) (Local router unreachable)
+  * No Default Gateway (DHCP) (Adapter connected without a gateway)
+  * Disconnected (No Active Adapter)
+  * ICMP Blocked handling (avoids false alarms if router/ISP drops ping while
+    Internet/DNS still succeed)
+- Visual & Optional Toast Alerts:
+  * Displays a subtle red/amber status dot on the taskbar widget only when an
+    issue is detected (stays hidden when healthy).
+  * Optional "Alert on Outage / Recovery" toggle in the right-click menu sends
+    a native Windows notification with the exact failing layer (debounced to 2
+    consecutive failures) and notifies again when restored.
+- Full Right-Click Controls:
+  Inspect live per-layer results, trigger "Check Now", toggle the monitor or
+  alerts on/off, and customize the Internet Probe Target and DNS Test Hostname.
+
+
+--------------------------------------------------------------------------------
+5. RICH HOVER CARD (FLUENT DARK TOOLTIP)
 --------------------------------------------------------------------------------
 Hovering over the widget opens a Windows 11 dark-themed diagnostic card showing:
 - Active Connection:
   Displays the active Wi-Fi network name (SSID) or Ethernet adapter name (or
   "Disconnected" when offline).
-- Live Latency (Ping):
-  Shows round-trip latency in milliseconds with a color-coded health dot:
-  * Mint (< 80 ms)
-  * Amber (80 - 149 ms)
-  * Red (>= 150 ms or Offline)
+- Live Latency / Exact Failure Badge:
+  Shows round-trip latency in milliseconds with a color-coded health dot when
+  healthy, or the exact failing layer badge (e.g. "DNS Failed", "No Internet",
+  "Gateway Down", "No Gateway", "No Adapter") when an outage occurs:
+  * Mint (< 80 ms / Healthy)
+  * Amber (80 - 149 ms / Degraded)
+  * Red (>= 150 ms / Failure)
   * Gray (Checking or Disabled)
 - IP Address & Default Gateway:
   Displays the local IPv4 address alongside the default gateway IP.
+- 3-Layer Internet Health Breakdown:
+  Displays overall health status plus individual colored status dots and
+  latencies/error reasons for Gateway, Internet, and DNS.
 - Live Combined Speed:
   Displays current download and upload rates side by side.
 - Top Bandwidth Consumer:
@@ -99,7 +142,7 @@ Hovering over the widget opens a Windows 11 dark-themed diagnostic card showing:
 
 
 --------------------------------------------------------------------------------
-5. PING & LATENCY TARGETS (ZERO-DATA OPTION)
+6. PING & LATENCY TARGETS (ZERO-DATA OPTION)
 --------------------------------------------------------------------------------
 Latency checks run asynchronously in the background without blocking the UI:
 - Local Router / Gateway (0 MB Internet - Free) [Default]:
@@ -114,7 +157,7 @@ Latency checks run asynchronously in the background without blocking the UI:
 
 
 --------------------------------------------------------------------------------
-6. TOP BANDWIDTH CONSUMERS ("TOP TALKERS")
+7. TOP BANDWIDTH CONSUMERS ("TOP TALKERS")
 --------------------------------------------------------------------------------
 - 100% Native Detection:
   Runs a non-blocking background scan every ~10 seconds using Windows TCP
@@ -130,7 +173,7 @@ Latency checks run asynchronously in the background without blocking the UI:
 
 
 --------------------------------------------------------------------------------
-7. DATA USAGE TRACKING & DATA CAP ALARM
+8. DATA USAGE TRACKING & DATA CAP ALARM
 --------------------------------------------------------------------------------
 - Persistent Usage Counters:
   Tracks Session, Today, and This Month download and upload totals, with
@@ -158,7 +201,7 @@ Latency checks run asynchronously in the background without blocking the UI:
 
 
 --------------------------------------------------------------------------------
-8. APPEARANCE & LAYOUT CUSTOMIZATION
+9. APPEARANCE & LAYOUT CUSTOMIZATION
 --------------------------------------------------------------------------------
 - Color Schemes:
   * Auto (Matches Windows Taskbar) [Default] - dynamically adapts when Windows
@@ -183,7 +226,7 @@ Latency checks run asynchronously in the background without blocking the UI:
 
 
 --------------------------------------------------------------------------------
-9. MOUSE INTERACTIONS & SHORTCUTS
+10. MOUSE INTERACTIONS & SHORTCUTS
 --------------------------------------------------------------------------------
 - Drag & Drop Positioning:
   Left-click and drag to place the widget anywhere on any monitor. Its position
@@ -203,7 +246,7 @@ Latency checks run asynchronously in the background without blocking the UI:
 
 
 --------------------------------------------------------------------------------
-10. INSTALLATION, STARTUP, PERSISTENCE & RESET UTILITIES
+11. INSTALLATION, STARTUP, PERSISTENCE & RESET UTILITIES
 --------------------------------------------------------------------------------
 - Single-Instance Protection:
   Uses a per-user session mutex to ensure only one instance runs at a time.

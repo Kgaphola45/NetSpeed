@@ -31,6 +31,10 @@ A high-performance, seamless network speed monitor built specifically for Window
       - **Cloudflare DNS (`1.1.1.1`)**: Fast 1.1.1.1 public DNS resolver.
       - **Custom IP / Host...**: Enter any custom IP address or server.
       - **Disabled**: Turn off ping completely to maximize battery life and eliminate all background polling.
+    - **Internet Health Monitor (3-Layer Diagnostics)**:
+      - Independently monitors **Gateway connectivity** (local router), **Internet connectivity** (raw IP ping with `1.1.1.1` / `8.8.8.8` failover, bypassing DNS), and **DNS resolution** (live cache-bypassing Win32 `DnsQuery` against `dns.msftncsi.com`, `cloudflare.com`, `google.com`, or a custom hostname).
+      - **Exact Failure Diagnosis**: Displays the exact failing layer (e.g., `DNS Resolution Failed`, `No Internet (ISP / Modem Down)`, `Gateway Unreachable (Router/Wi-Fi)`, `No Default Gateway (DHCP)`, or `No Adapter`) in the hover card, header badge, and context menu instead of simply showing "Offline".
+      - **Visual & Optional Outage Alerts**: Shows a subtle taskbar status dot only when unhealthy, with an optional **Alert on Outage / Recovery** Windows notification toggle and an on-demand **Check Now** action.
     - **Top Consumers (last 10s)**: Real-time "Top Talker" detection showing which apps are consuming bandwidth. Uses `Get-NetTCPConnection` + `Get-Process` and `\Process(*)\IO Data Bytes/sec` performance counters. Displays the top 3 processes (e.g. `Chrome.exe - 4.2 MB/s`). Click any process to jump into Windows Resource Monitor (`resmon.exe`) for in-depth per-connection diagnostics, or click **Refresh Now** to trigger an instant scan. 100% native, zero external tools.
     - **Set Data Cap (MB / GB)** & **Data Cap Alarm**:
       - **1-Click Right-Click Setup**: Direct `Set Data Cap (MB / GB)...` context menu action with an intuitive dialog accepting any unit (e.g. `500 MB`, `2000 MB`, `50 GB`, `200 GB`, `1.5 GB`, or `0` to disable).

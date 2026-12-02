@@ -103,6 +103,48 @@ public static class Win32 {
         if (hWnd == IntPtr.Zero) return;
         SetWindowPos(hWnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
     }
+
+    [DllImport("dnsapi.dll", EntryPoint = "DnsQuery_W", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern int DnsQuery(
+        string lpstrName,
+        ushort wType,
+        uint Options,
+        IntPtr pExtra,
+        ref IntPtr ppQueryResultsSet,
+        IntPtr pReserved
+    );
+
+    [DllImport("dnsapi.dll", CharSet = CharSet.Auto, SetLastError = true)]
+    private static extern void DnsRecordListFree(IntPtr pRecordList, int FreeType);
+
+    private const ushort DNS_TYPE_A = 0x0001;
+    private const ushort DNS_TYPE_AAAA = 0x001C;
+    private const uint DNS_QUERY_BYPASS_CACHE = 0x00000008;
+
+    public static int ProbeDns(string host) {
+        IntPtr pResults = IntPtr.Zero;
+        try {
+            int res = DnsQuery(host, DNS_TYPE_A, DNS_QUERY_BYPASS_CACHE, IntPtr.Zero, ref pResults, IntPtr.Zero);
+            if (res != 0 && pResults == IntPtr.Zero) {
+                int res6 = DnsQuery(host, DNS_TYPE_AAAA, DNS_QUERY_BYPASS_CACHE, IntPtr.Zero, ref pResults, IntPtr.Zero);
+                if (res6 == 0) return 0;
+            }
+            return res;
+        } finally {
+            if (pResults != IntPtr.Zero) {
+                DnsRecordListFree(pResults, 1);
+            }
+        }
+    }
+
+    public static System.Threading.Tasks.Task<int[]> ProbeDnsAsync(string host) {
+        return System.Threading.Tasks.Task.Run(() => {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            int code = ProbeDns(host);
+            sw.Stop();
+            return new int[] { code, (int)sw.ElapsedMilliseconds };
+        });
+    }
 }
 "@
 if (-not ([System.Management.Automation.PSTypeName]'Win32').Type) {
@@ -134,6 +176,10 @@ $defaultConfig = @{
     Adapter            = 'Auto'            # Auto, All, or Specific Adapter Name
     SpeedUnit          = 'Bytes'           # Bytes, Bits
     PingTarget         = 'Gateway'         # Gateway (0 MB, free), 8.8.8.8, 1.1.1.1, Off, or custom IP
+    HealthMonitorEnabled = $true           # 3-layer Internet Health Monitor (Gateway, Internet, DNS)
+    HealthInternetTarget = 'Auto'          # Auto (1.1.1.1 + 8.8.8.8), 1.1.1.1, 8.8.8.8, or custom IP
+    HealthDnsHost        = 'dns.msftncsi.com' # Hostname used for live bypass-cache DNS resolution test
+    HealthAlertEnabled   = $false          # Optional Windows notification on outage / recovery
     DoubleClickAction  = 'TaskMgr'         # TaskMgr, Snap, NetworkSettings, Connections
     MiddleClickAction  = 'NetworkSettings' # TaskMgr, Snap, NetworkSettings, Connections
     Opacity            = 1.0               # 1.0, 0.85, 0.70, 0.50
@@ -174,6 +220,10 @@ function Load-Config {
                 $cfg.DataCapUnit = 'GB'
             }
             $cfg.CapWarnPercent = [int]$cfg.CapWarnPercent
+            $cfg.HealthMonitorEnabled = [bool]$cfg.HealthMonitorEnabled
+            $cfg.HealthAlertEnabled   = [bool]$cfg.HealthAlertEnabled
+            if (-not $cfg.HealthInternetTarget) { $cfg.HealthInternetTarget = 'Auto' }
+            if (-not $cfg.HealthDnsHost)        { $cfg.HealthDnsHost = 'dns.msftncsi.com' }
             return $cfg
         } catch { }
     }
@@ -422,14 +472,14 @@ $xaml = @"
         
         <Border.ToolTip>
             <ToolTip Name="WidgetToolTip">
-                <StackPanel Width="210">
-                    <!-- Header: Active Adapter & Ping Latency -->
+                <StackPanel Width="232">
+                    <!-- Header: Active Adapter & Ping Latency / Failure Badge -->
                     <Grid Margin="0,0,0,5">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
-                        <TextBlock Name="TipAdapterName" Grid.Column="0" Text="Checking..." FontWeight="SemiBold" FontSize="11" Foreground="#FFFFFF" TextTrimming="CharacterEllipsis"/>
+                        <TextBlock Name="TipAdapterName" Grid.Column="0" Text="Checking..." FontWeight="SemiBold" FontSize="11" Foreground="#FFFFFF" TextTrimming="CharacterEllipsis" Margin="0,0,6,0"/>
                         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                             <Ellipse Name="TipPingDot" Width="6" Height="6" Fill="#808080" Margin="0,1,4,0"/>
                             <TextBlock Name="TipPingText" Text="-- ms" FontSize="10" Foreground="#A0B4C8"/>
@@ -447,6 +497,52 @@ $xaml = @"
                     </Grid>
 
                     <Rectangle Height="1" Fill="#20FFFFFF" Margin="0,0,0,5"/>
+
+                    <!-- Internet Health Monitor (3-Layer Check: Gateway, Internet, DNS) -->
+                    <StackPanel Name="TipHealthSection" Margin="0,0,0,5">
+                        <Grid Margin="0,1">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="Health:" FontSize="10" Foreground="#8FA3B8"/>
+                            <TextBlock Name="TipHealthSummary" Grid.Column="1" HorizontalAlignment="Right" Text="Checking..." FontSize="10" FontWeight="SemiBold" Foreground="#A0B4C8" TextTrimming="CharacterEllipsis" Margin="6,0,0,0"/>
+                        </Grid>
+                        <!-- Layer 1: Gateway Connectivity -->
+                        <Grid Margin="6,1,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Ellipse Name="TipHealthGwDot" Grid.Column="0" Width="5" Height="5" Fill="#808080" VerticalAlignment="Center" Margin="0,1,5,0"/>
+                            <TextBlock Grid.Column="1" Text="Gateway" FontSize="9.5" Foreground="#8FA3B8"/>
+                            <TextBlock Name="TipHealthGwText" Grid.Column="2" HorizontalAlignment="Right" Text="Checking..." FontSize="9.5" Foreground="#D0E0F0" TextTrimming="CharacterEllipsis"/>
+                        </Grid>
+                        <!-- Layer 2: Internet Connectivity -->
+                        <Grid Margin="6,1,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Ellipse Name="TipHealthNetDot" Grid.Column="0" Width="5" Height="5" Fill="#808080" VerticalAlignment="Center" Margin="0,1,5,0"/>
+                            <TextBlock Grid.Column="1" Text="Internet" FontSize="9.5" Foreground="#8FA3B8"/>
+                            <TextBlock Name="TipHealthNetText" Grid.Column="2" HorizontalAlignment="Right" Text="Checking..." FontSize="9.5" Foreground="#D0E0F0" TextTrimming="CharacterEllipsis"/>
+                        </Grid>
+                        <!-- Layer 3: DNS Resolution -->
+                        <Grid Margin="6,1,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Ellipse Name="TipHealthDnsDot" Grid.Column="0" Width="5" Height="5" Fill="#808080" VerticalAlignment="Center" Margin="0,1,5,0"/>
+                            <TextBlock Grid.Column="1" Text="DNS" FontSize="9.5" Foreground="#8FA3B8"/>
+                            <TextBlock Name="TipHealthDnsText" Grid.Column="2" HorizontalAlignment="Right" Text="Checking..." FontSize="9.5" Foreground="#D0E0F0" TextTrimming="CharacterEllipsis"/>
+                        </Grid>
+                        <Rectangle Height="1" Fill="#20FFFFFF" Margin="0,5,0,0"/>
+                    </StackPanel>
 
                     <!-- Live Combined Speed -->
                     <Grid Margin="0,1">
@@ -532,7 +628,7 @@ $xaml = @"
                     <!-- Real-Time Sparkline Speed Graph (30s) -->
                     <Grid Height="34" Margin="0,1">
                         <Border Background="#12FFFFFF" CornerRadius="4" BorderBrush="#16FFFFFF" BorderThickness="1"/>
-                        <Canvas Name="TipGraphCanvas" Width="210" Height="34" ClipToBounds="True">
+                        <Canvas Name="TipGraphCanvas" Width="232" Height="34" ClipToBounds="True">
                             <Polyline Name="TipGraphDown" Stroke="#38E1B0" StrokeThickness="1.5"/>
                             <Polyline Name="TipGraphUp" Stroke="#FFA447" StrokeThickness="1.5"/>
                         </Canvas>
@@ -555,6 +651,8 @@ $xaml = @"
         </Border.Effect>
 
         <Grid Name="MainContent" VerticalAlignment="Center" HorizontalAlignment="Center">
+            <!-- Internet Health Failure Dot Indicator (shown only when unhealthy) -->
+            <Ellipse Name="HealthStatusDot" Width="4" Height="4" Fill="#FF4D4D" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="-3,-2,0,0" Visibility="Collapsed"/>
             <!-- Cap Alert Dot Indicator -->
             <Ellipse Name="CapWarningDot" Width="4" Height="4" Fill="#FFA447" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-2,-3,0" Visibility="Collapsed"/>
             
@@ -650,11 +748,20 @@ $unitDownInline  = $win.FindName('UnitDownInline')
 $valUpInline     = $win.FindName('ValUpInline')
 $unitUpInline    = $win.FindName('UnitUpInline')
 
-$tipAdapterName  = $win.FindName('TipAdapterName')
-$tipPingDot      = $win.FindName('TipPingDot')
-$tipPingText     = $win.FindName('TipPingText')
-$tipIpGateway    = $win.FindName('TipIpGateway')
-$tipLiveSpeed    = $win.FindName('TipLiveSpeed')
+$tipAdapterName   = $win.FindName('TipAdapterName')
+$tipPingDot       = $win.FindName('TipPingDot')
+$tipPingText      = $win.FindName('TipPingText')
+$tipIpGateway     = $win.FindName('TipIpGateway')
+$tipHealthSection = $win.FindName('TipHealthSection')
+$tipHealthSummary = $win.FindName('TipHealthSummary')
+$tipHealthGwDot   = $win.FindName('TipHealthGwDot')
+$tipHealthGwText  = $win.FindName('TipHealthGwText')
+$tipHealthNetDot  = $win.FindName('TipHealthNetDot')
+$tipHealthNetText = $win.FindName('TipHealthNetText')
+$tipHealthDnsDot  = $win.FindName('TipHealthDnsDot')
+$tipHealthDnsText = $win.FindName('TipHealthDnsText')
+$healthStatusDot  = $win.FindName('HealthStatusDot')
+$tipLiveSpeed     = $win.FindName('TipLiveSpeed')
 $tipTopConsumer  = $win.FindName('TipTopConsumer')
 $tipSessionDown  = $win.FindName('TipSessionDown')
 $tipSessionUp    = $win.FindName('TipSessionUp')
@@ -1084,6 +1191,299 @@ function Check-TopConsumerSample {
 }
 
 # ------------------------------------------------------------------------------
+# 8b. Internet Health Monitor (3-Layer Non-Blocking Sampler: Gateway, Internet, DNS)
+# ------------------------------------------------------------------------------
+$script:healthPs                  = $null
+$script:healthAsync               = $null
+$script:healthData                = $null
+$script:lastHealthCheckTime       = [DateTime]::MinValue
+$script:healthFailStreak          = 0
+$script:healthOutageAlertSent     = $false
+$script:lastHealthAlertKey        = ''
+$script:updateHealthMenuUIAction  = $null
+
+function Start-HealthMonitorSample {
+    param([bool]$force = $false)
+    if (-not $script:Config.HealthMonitorEnabled) { return }
+    if ($script:healthPs -ne $null) { return }
+    if (-not $force -and [DateTime]::Now.Subtract($script:lastHealthCheckTime).TotalSeconds -lt 4.5) { return }
+
+    # Snapshot active adapter & default gateway on main thread (fast)
+    $hasAdapter = $false
+    $gwIp = ''
+    try {
+        $ifaces = Get-TargetInterfaces
+        if ($ifaces -and $ifaces.Count -gt 0) {
+            $hasAdapter = $true
+            $g = $ifaces[0].GetIPProperties().GatewayAddresses |
+                Where-Object { $_.Address.ToString() -ne '0.0.0.0' -and $_.Address.ToString() -ne '::' }
+            if ($g) {
+                $gwIp = $g[0].Address.ToString()
+                $script:currentGateway = $gwIp
+            }
+        }
+    } catch { }
+
+    $internetTarget = if ($script:Config.HealthInternetTarget) { [string]$script:Config.HealthInternetTarget } else { 'Auto' }
+    $dnsHost        = if ($script:Config.HealthDnsHost) { [string]$script:Config.HealthDnsHost } else { 'dns.msftncsi.com' }
+
+    try {
+        $ps = [powershell]::Create()
+        [void]$ps.AddScript({
+            param([bool]$hasAdapter, [string]$gwIp, [string]$internetTarget, [string]$dnsHost)
+
+            function Format-PingFail([string]$status) {
+                switch ($status) {
+                    'TimedOut'                      { return 'Timeout' }
+                    'DestinationNetworkUnreachable' { return 'Unreachable' }
+                    'DestinationHostUnreachable'    { return 'Unreachable' }
+                    'DestinationProhibited'         { return 'Blocked' }
+                    'HardwareError'                 { return 'Link Error' }
+                    default                         { return $(if ($status) { $status } else { 'Error' }) }
+                }
+            }
+
+            function Format-DnsFail([int]$code) {
+                switch ($code) {
+                    1460  { return 'Timeout' }
+                    9002  { return 'Server Fail' }
+                    9003  { return 'NXDOMAIN' }
+                    9005  { return 'Refused' }
+                    9501  { return 'No Records' }
+                    1231  { return 'Unreachable' }
+                    10051 { return 'Unreachable' }
+                    10065 { return 'Unreachable' }
+                    default { return "Error $code" }
+                }
+            }
+
+            if (-not $hasAdapter) {
+                return [PSCustomObject]@{
+                    OverallState = 'Fail'
+                    ShortStatus  = 'No Adapter'
+                    DetailStatus = 'Disconnected (No Active Adapter)'
+                    CheckedAt    = [DateTime]::Now
+                    Gateway      = [PSCustomObject]@{ Ok = $false; State = 'Fail'; Ms = -1; Target = '--'; Text = 'No Adapter' }
+                    Internet     = [PSCustomObject]@{ Ok = $false; State = 'Fail'; Ms = -1; Target = $internetTarget; Text = 'Unavailable' }
+                    Dns          = [PSCustomObject]@{ Ok = $false; State = 'Fail'; Ms = -1; Target = $dnsHost; Text = 'Unavailable' }
+                }
+            }
+
+            $pingsToDispose = New-Object 'System.Collections.Generic.List[System.IDisposable]'
+            try {
+                # 1. Start Gateway ping task (if gateway IP exists)
+                $hasGatewayIp = -not [string]::IsNullOrWhiteSpace($gwIp) -and $gwIp -ne '--'
+                $gwTask = $null
+                if ($hasGatewayIp) {
+                    try {
+                        $pGw = [System.Net.NetworkInformation.Ping]::new()
+                        $pingsToDispose.Add($pGw)
+                        $gwTask = $pGw.SendPingAsync($gwIp, 1000)
+                    } catch { }
+                }
+
+                # 2. Start Internet IP ping task(s) (bypasses DNS)
+                $netTasks = @()
+                $netTargets = if ($internetTarget -eq 'Auto') { @('1.1.1.1', '8.8.8.8') } else { @($internetTarget) }
+                foreach ($nt in $netTargets) {
+                    try {
+                        $pNet = [System.Net.NetworkInformation.Ping]::new()
+                        $pingsToDispose.Add($pNet)
+                        $netTasks += [PSCustomObject]@{ Target = $nt; Task = $pNet.SendPingAsync($nt, 1400) }
+                    } catch { }
+                }
+
+                # 3. Start DNS resolution task (live bypass-cache Win32 DnsQuery)
+                $dnsTask = $null
+                try {
+                    $dnsTask = [Win32]::ProbeDnsAsync($dnsHost)
+                } catch { }
+
+                # Collect all tasks and wait up to 1800ms total in parallel
+                $allTasks = New-Object 'System.Collections.Generic.List[System.Threading.Tasks.Task]'
+                if ($gwTask) { $allTasks.Add($gwTask) }
+                foreach ($ntObj in $netTasks) { if ($ntObj.Task) { $allTasks.Add($ntObj.Task) } }
+                if ($dnsTask) { $allTasks.Add($dnsTask) }
+                if ($allTasks.Count -gt 0) {
+                    try { [void][System.Threading.Tasks.Task]::WaitAll($allTasks.ToArray(), 1800) } catch { }
+                }
+
+                # Evaluate Layer 1: Gateway
+                $gwOk = $false; $gwMs = -1; $gwText = 'Failed'
+                if (-not $hasGatewayIp) {
+                    $gwText = 'No Gateway (DHCP)'
+                } elseif ($gwTask -and $gwTask.IsCompleted -and -not $gwTask.IsFaulted -and -not $gwTask.IsCanceled) {
+                    $rep = $gwTask.Result
+                    if ($rep.Status -eq [System.Net.NetworkInformation.IPStatus]::Success) {
+                        $gwOk = $true
+                        $gwMs = [int]$rep.RoundtripTime
+                        $gwText = "OK ($gwMs ms)"
+                    } else {
+                        $gwText = "Failed ($(Format-PingFail $rep.Status.ToString()))"
+                    }
+                } elseif ($gwTask -and -not $gwTask.IsCompleted) {
+                    $gwText = 'Failed (Timeout)'
+                } else {
+                    $gwText = 'Failed (Unreachable)'
+                }
+
+                # Evaluate Layer 2: Internet
+                $netOk = $false; $netMs = -1; $netTargetUsed = ($netTargets -join ' / '); $netFailReason = 'Timeout'
+                foreach ($ntObj in $netTasks) {
+                    $t = $ntObj.Task
+                    if ($t -and $t.IsCompleted -and -not $t.IsFaulted -and -not $t.IsCanceled) {
+                        $rep = $t.Result
+                        if ($rep.Status -eq [System.Net.NetworkInformation.IPStatus]::Success) {
+                            $rtt = [int]$rep.RoundtripTime
+                            if (-not $netOk -or $rtt -lt $netMs) {
+                                $netOk = $true
+                                $netMs = $rtt
+                                $netTargetUsed = $ntObj.Target
+                            }
+                        } else {
+                            $netFailReason = Format-PingFail $rep.Status.ToString()
+                        }
+                    } elseif ($t -and $t.IsFaulted) {
+                        $netFailReason = 'Unreachable'
+                    }
+                }
+                $netText = if ($netOk) { "OK ($netMs ms)" } else { "Failed ($netFailReason)" }
+
+                # Evaluate Layer 3: DNS
+                $dnsOk = $false; $dnsMs = -1; $dnsText = 'Failed (Timeout)'
+                if ($dnsTask -and $dnsTask.IsCompleted -and -not $dnsTask.IsFaulted -and -not $dnsTask.IsCanceled) {
+                    $dnsRes = $dnsTask.Result
+                    $dnsCode = [int]$dnsRes[0]
+                    $dnsElapsed = [int]$dnsRes[1]
+                    if ($dnsCode -eq 0) {
+                        $dnsOk = $true
+                        $dnsMs = $dnsElapsed
+                        $dnsText = "OK ($dnsMs ms)"
+                    } else {
+                        $dnsText = "Failed ($(Format-DnsFail $dnsCode))"
+                    }
+                } elseif ($dnsTask -and -not $dnsTask.IsCompleted) {
+                    $dnsText = 'Failed (Timeout)'
+                } else {
+                    $dnsText = 'Failed (Resolve Error)'
+                }
+
+                # Exact Root-Cause Diagnosis across the 3 layers
+                $gwState  = if ($gwOk) { 'Ok' } else { 'Fail' }
+                $netState = if ($netOk) { 'Ok' } else { 'Fail' }
+                $dnsState = if ($dnsOk) { 'Ok' } else { 'Fail' }
+
+                if ($gwOk -and $netOk -and $dnsOk) {
+                    $overallState = 'Healthy'
+                    $shortStatus  = 'Healthy'
+                    $detailStatus = 'Healthy'
+                } elseif ($gwOk -and $netOk -and -not $dnsOk) {
+                    $overallState = 'Fail'
+                    $shortStatus  = 'DNS Failed'
+                    $detailStatus = 'DNS Resolution Failed'
+                } elseif ($gwOk -and -not $netOk -and -not $dnsOk) {
+                    $overallState = 'Fail'
+                    $shortStatus  = 'No Internet'
+                    $detailStatus = 'No Internet (ISP / Modem Down)'
+                } elseif ($gwOk -and -not $netOk -and $dnsOk) {
+                    $overallState = 'Warn'
+                    $shortStatus  = 'ICMP Blocked'
+                    $detailStatus = 'Internet Ping Blocked (DNS OK)'
+                    $netState     = 'Warn'
+                    $netText      = 'ICMP Blocked'
+                } elseif (-not $hasGatewayIp -and -not $netOk) {
+                    $overallState = 'Fail'
+                    $shortStatus  = 'No Gateway'
+                    $detailStatus = 'No Default Gateway (DHCP)'
+                } elseif (-not $gwOk -and $netOk -and $dnsOk) {
+                    $overallState = 'Warn'
+                    $shortStatus  = 'Healthy'
+                    $detailStatus = 'Internet OK (Gateway Blocks Ping)'
+                    $gwState      = 'Warn'
+                    $gwText       = 'ICMP Blocked'
+                } elseif (-not $gwOk -and $netOk -and -not $dnsOk) {
+                    $overallState = 'Fail'
+                    $shortStatus  = 'DNS Failed'
+                    $detailStatus = 'DNS Failed (Gateway Blocks Ping)'
+                    $gwState      = 'Warn'
+                    $gwText       = 'ICMP Blocked'
+                } else {
+                    $overallState = 'Fail'
+                    $shortStatus  = 'Gateway Down'
+                    $detailStatus = 'Gateway Unreachable (Router/Wi-Fi)'
+                }
+
+                return [PSCustomObject]@{
+                    OverallState = $overallState
+                    ShortStatus  = $shortStatus
+                    DetailStatus = $detailStatus
+                    CheckedAt    = [DateTime]::Now
+                    Gateway      = [PSCustomObject]@{ Ok = $gwOk;  State = $gwState;  Ms = $gwMs;  Target = $(if ($hasGatewayIp) { $gwIp } else { '--' }); Text = $gwText }
+                    Internet     = [PSCustomObject]@{ Ok = $netOk; State = $netState; Ms = $netMs; Target = $netTargetUsed; Text = $netText }
+                    Dns          = [PSCustomObject]@{ Ok = $dnsOk; State = $dnsState; Ms = $dnsMs; Target = $dnsHost; Text = $dnsText }
+                }
+            } catch {
+                return $null
+            } finally {
+                foreach ($d in $pingsToDispose) {
+                    try { $d.Dispose() } catch { }
+                }
+            }
+        }).AddArgument($hasAdapter).AddArgument($gwIp).AddArgument($internetTarget).AddArgument($dnsHost)
+
+        $script:healthPs    = $ps
+        $script:healthAsync = $ps.BeginInvoke()
+    } catch {
+        if ($ps) { $ps.Dispose() }
+        $script:healthPs    = $null
+        $script:healthAsync = $null
+    }
+}
+
+function Check-HealthMonitorSample {
+    if ($script:healthAsync -and $script:healthAsync.IsCompleted) {
+        try {
+            $res = $script:healthPs.EndInvoke($script:healthAsync)
+            if ($res -and $res.Count -gt 0 -and $null -ne $res[0]) {
+                $h = $res[0]
+                $script:healthData = $h
+                $script:lastHealthCheckTime = [DateTime]::Now
+
+                # Optional Outage / Recovery Native Windows Notification (debounced to 2 consecutive failures)
+                if ($h.OverallState -eq 'Fail') {
+                    $script:healthFailStreak++
+                    if ($script:Config.HealthAlertEnabled -and $script:healthFailStreak -ge 2) {
+                        if (-not $script:healthOutageAlertSent -or $script:lastHealthAlertKey -ne $h.ShortStatus) {
+                            $script:healthOutageAlertSent = $true
+                            $script:lastHealthAlertKey    = $h.ShortStatus
+                            Show-CapNotification "NetSpeedTaskbar - $($h.ShortStatus)" "$($h.DetailStatus)`nGateway: $($h.Gateway.Text) | Internet: $($h.Internet.Text) | DNS: $($h.Dns.Text)" 'Error'
+                        }
+                    }
+                } else {
+                    if ($script:Config.HealthAlertEnabled -and $script:healthOutageAlertSent -and $h.OverallState -eq 'Healthy') {
+                        Show-CapNotification "NetSpeedTaskbar - Connection Restored" "Gateway ($($h.Gateway.Text)), Internet ($($h.Internet.Text)), and DNS ($($h.Dns.Text)) are healthy." 'Info'
+                    }
+                    $script:healthFailStreak      = 0
+                    $script:healthOutageAlertSent = $false
+                    $script:lastHealthAlertKey    = ''
+                }
+
+                if ($script:updateHealthMenuUIAction) {
+                    & $script:updateHealthMenuUIAction
+                }
+            }
+        } catch { }
+        finally {
+            if ($script:healthPs) {
+                $script:healthPs.Dispose()
+                $script:healthPs    = $null
+                $script:healthAsync = $null
+            }
+        }
+    }
+}
+
+# ------------------------------------------------------------------------------
 # 9. Windows 11 Dark Context Menu
 $menu = New-Object System.Windows.Controls.ContextMenu
 $menu.Resources = $win.Resources
@@ -1352,6 +1752,222 @@ $menuPing.Add_SubmenuOpened({
 })
 
 $menu.Items.Add($menuPing) | Out-Null
+
+# Internet Health Monitor Submenu (3-Layer Check: Gateway, Internet, DNS)
+$menuHealth = New-Object System.Windows.Controls.MenuItem
+$menuHealth.Header = 'Internet Health Monitor'
+
+$itemHealthOverall = New-Object System.Windows.Controls.MenuItem
+$itemHealthOverall.Header    = 'Status: Checking...'
+$itemHealthOverall.IsEnabled = $false
+
+$itemHealthGw = New-Object System.Windows.Controls.MenuItem
+$itemHealthGw.Header    = 'Gateway:  Checking...'
+$itemHealthGw.IsEnabled = $false
+
+$itemHealthNet = New-Object System.Windows.Controls.MenuItem
+$itemHealthNet.Header    = 'Internet: Checking...'
+$itemHealthNet.IsEnabled = $false
+
+$itemHealthDns = New-Object System.Windows.Controls.MenuItem
+$itemHealthDns.Header    = 'DNS:      Checking...'
+$itemHealthDns.IsEnabled = $false
+
+$itemHealthEnable = New-Object System.Windows.Controls.MenuItem
+$itemHealthEnable.Header      = 'Enable Health Monitor'
+$itemHealthEnable.IsCheckable = $true
+$itemHealthEnable.IsChecked   = [bool]$script:Config.HealthMonitorEnabled
+$itemHealthEnable.Add_Click({
+    $script:Config.HealthMonitorEnabled = $itemHealthEnable.IsChecked
+    Save-Config
+    if ($script:Config.HealthMonitorEnabled) {
+        $script:healthData = $null
+        Start-HealthMonitorSample $true
+    } else {
+        $script:healthData = $null
+        $script:healthFailStreak = 0
+        $script:healthOutageAlertSent = $false
+    }
+    if ($script:updateHealthMenuUIAction) { & $script:updateHealthMenuUIAction }
+})
+
+$itemHealthAlert = New-Object System.Windows.Controls.MenuItem
+$itemHealthAlert.Header      = 'Alert on Outage / Recovery'
+$itemHealthAlert.IsCheckable = $true
+$itemHealthAlert.IsChecked   = [bool]$script:Config.HealthAlertEnabled
+$itemHealthAlert.Add_Click({
+    $script:Config.HealthAlertEnabled = $itemHealthAlert.IsChecked
+    Save-Config
+})
+
+$itemHealthCheckNow = New-Object System.Windows.Controls.MenuItem
+$itemHealthCheckNow.Header = 'Check Now'
+$itemHealthCheckNow.Tag    = 'NoDismiss'
+$itemHealthCheckNow.Add_Click({
+    if (-not $script:Config.HealthMonitorEnabled) {
+        $script:Config.HealthMonitorEnabled = $true
+        $itemHealthEnable.IsChecked = $true
+        Save-Config
+    }
+    $itemHealthOverall.Header = 'Status: Checking all 3 layers...'
+    Start-HealthMonitorSample $true
+})
+
+# Internet Probe IP Submenu
+$menuHealthNetTarget = New-Object System.Windows.Controls.MenuItem
+$menuHealthNetTarget.Header = 'Internet Probe Target'
+
+$healthNetTargets = @(
+    @{ Id = 'Auto';    Name = 'Auto (1.1.1.1 + 8.8.8.8 Failover)' },
+    @{ Id = '1.1.1.1'; Name = 'Cloudflare (1.1.1.1)' },
+    @{ Id = '8.8.8.8'; Name = 'Google (8.8.8.8)' }
+)
+
+function Update-HealthSubmenuChecks {
+    $curNet = if ($script:Config.HealthInternetTarget) { $script:Config.HealthInternetTarget } else { 'Auto' }
+    foreach ($it in $menuHealthNetTarget.Items) {
+        if ($it -is [System.Windows.Controls.MenuItem]) {
+            if ($it.Tag -eq 'Custom') {
+                $it.IsChecked = ($curNet -notin 'Auto', '1.1.1.1', '8.8.8.8')
+            } else {
+                $it.IsChecked = ($it.Tag -eq $curNet)
+            }
+        }
+    }
+    $curDns = if ($script:Config.HealthDnsHost) { $script:Config.HealthDnsHost } else { 'dns.msftncsi.com' }
+    foreach ($it in $menuHealthDnsHost.Items) {
+        if ($it -is [System.Windows.Controls.MenuItem]) {
+            if ($it.Tag -eq 'Custom') {
+                $it.IsChecked = ($curDns -notin 'dns.msftncsi.com', 'cloudflare.com', 'google.com')
+            } else {
+                $it.IsChecked = ($it.Tag -eq $curDns)
+            }
+        }
+    }
+}
+
+foreach ($nt in $healthNetTargets) {
+    $itNt = New-Object System.Windows.Controls.MenuItem
+    $itNt.Header = $nt.Name
+    $itNt.Tag    = $nt.Id
+    $itNt.Add_Click({
+        param($s, $e)
+        $script:Config.HealthInternetTarget = $s.Tag
+        Save-Config
+        Update-HealthSubmenuChecks
+        Start-HealthMonitorSample $true
+    })
+    $menuHealthNetTarget.Items.Add($itNt) | Out-Null
+}
+$itemHealthNetCustom = New-Object System.Windows.Controls.MenuItem
+$itemHealthNetCustom.Header = 'Custom IP...'
+$itemHealthNetCustom.Tag    = 'Custom'
+$itemHealthNetCustom.Add_Click({
+    try {
+        $curVal = if ($script:Config.HealthInternetTarget -notin 'Auto', '1.1.1.1', '8.8.8.8') { $script:Config.HealthInternetTarget } else { '9.9.9.9' }
+        $inputVal = [Microsoft.VisualBasic.Interaction]::InputBox(
+            "Enter raw IP address to probe Internet connectivity (bypasses DNS):`n(e.g. 1.1.1.1, 8.8.8.8, 9.9.9.9)",
+            "NetSpeedTaskbar - Internet Probe IP",
+            $curVal.ToString()
+        )
+        if (-not [string]::IsNullOrWhiteSpace($inputVal)) {
+            $script:Config.HealthInternetTarget = $inputVal.Trim()
+            Save-Config
+            Update-HealthSubmenuChecks
+            Start-HealthMonitorSample $true
+        }
+    } catch { }
+})
+$menuHealthNetTarget.Items.Add((New-Object System.Windows.Controls.Separator)) | Out-Null
+$menuHealthNetTarget.Items.Add($itemHealthNetCustom) | Out-Null
+
+# DNS Test Host Submenu
+$menuHealthDnsHost = New-Object System.Windows.Controls.MenuItem
+$menuHealthDnsHost.Header = 'DNS Test Hostname'
+
+$healthDnsHosts = @(
+    @{ Id = 'dns.msftncsi.com'; Name = 'dns.msftncsi.com (Windows NCSI)' },
+    @{ Id = 'cloudflare.com';   Name = 'cloudflare.com' },
+    @{ Id = 'google.com';       Name = 'google.com' }
+)
+foreach ($dh in $healthDnsHosts) {
+    $itDh = New-Object System.Windows.Controls.MenuItem
+    $itDh.Header = $dh.Name
+    $itDh.Tag    = $dh.Id
+    $itDh.Add_Click({
+        param($s, $e)
+        $script:Config.HealthDnsHost = $s.Tag
+        Save-Config
+        Update-HealthSubmenuChecks
+        Start-HealthMonitorSample $true
+    })
+    $menuHealthDnsHost.Items.Add($itDh) | Out-Null
+}
+$itemHealthDnsCustom = New-Object System.Windows.Controls.MenuItem
+$itemHealthDnsCustom.Header = 'Custom Hostname...'
+$itemHealthDnsCustom.Tag    = 'Custom'
+$itemHealthDnsCustom.Add_Click({
+    try {
+        $curVal = if ($script:Config.HealthDnsHost -notin 'dns.msftncsi.com', 'cloudflare.com', 'google.com') { $script:Config.HealthDnsHost } else { 'microsoft.com' }
+        $inputVal = [Microsoft.VisualBasic.Interaction]::InputBox(
+            "Enter domain hostname to test live DNS resolution:`n(e.g. dns.msftncsi.com, cloudflare.com, google.com)",
+            "NetSpeedTaskbar - DNS Test Hostname",
+            $curVal.ToString()
+        )
+        if (-not [string]::IsNullOrWhiteSpace($inputVal)) {
+            $script:Config.HealthDnsHost = $inputVal.Trim()
+            Save-Config
+            Update-HealthSubmenuChecks
+            Start-HealthMonitorSample $true
+        }
+    } catch { }
+})
+$menuHealthDnsHost.Items.Add((New-Object System.Windows.Controls.Separator)) | Out-Null
+$menuHealthDnsHost.Items.Add($itemHealthDnsCustom) | Out-Null
+
+function Update-HealthMenuUI {
+    $itemHealthEnable.IsChecked = [bool]$script:Config.HealthMonitorEnabled
+    $itemHealthAlert.IsChecked  = [bool]$script:Config.HealthAlertEnabled
+    if (-not $script:Config.HealthMonitorEnabled) {
+        $itemHealthOverall.Header = 'Status: Disabled'
+        $itemHealthGw.Header      = 'Gateway:  --'
+        $itemHealthNet.Header     = 'Internet: --'
+        $itemHealthDns.Header     = 'DNS:      --'
+    } elseif ($script:healthData) {
+        $h = $script:healthData
+        $itemHealthOverall.Header = "Status: $($h.DetailStatus)"
+        $itemHealthGw.Header      = "Gateway:  $($h.Gateway.Text) [$($h.Gateway.Target)]"
+        $itemHealthNet.Header     = "Internet: $($h.Internet.Text) [$($h.Internet.Target)]"
+        $itemHealthDns.Header     = "DNS:      $($h.Dns.Text) [$($h.Dns.Target)]"
+    } else {
+        $itemHealthOverall.Header = 'Status: Checking...'
+        $itemHealthGw.Header      = 'Gateway:  Checking...'
+        $itemHealthNet.Header     = 'Internet: Checking...'
+        $itemHealthDns.Header     = 'DNS:      Checking...'
+    }
+    Update-HealthSubmenuChecks
+}
+
+$script:updateHealthMenuUIAction = { Update-HealthMenuUI }
+
+$menuHealth.Add_SubmenuOpened({
+    Start-HealthMonitorSample $false
+    Update-HealthMenuUI
+})
+
+$menuHealth.Items.Add($itemHealthOverall) | Out-Null
+$menuHealth.Items.Add($itemHealthGw) | Out-Null
+$menuHealth.Items.Add($itemHealthNet) | Out-Null
+$menuHealth.Items.Add($itemHealthDns) | Out-Null
+$menuHealth.Items.Add((New-Object System.Windows.Controls.Separator)) | Out-Null
+$menuHealth.Items.Add($itemHealthEnable) | Out-Null
+$menuHealth.Items.Add($itemHealthAlert) | Out-Null
+$menuHealth.Items.Add($itemHealthCheckNow) | Out-Null
+$menuHealth.Items.Add((New-Object System.Windows.Controls.Separator)) | Out-Null
+$menuHealth.Items.Add($menuHealthNetTarget) | Out-Null
+$menuHealth.Items.Add($menuHealthDnsHost) | Out-Null
+
+$menu.Items.Add($menuHealth) | Out-Null
 
 # Top Consumers Submenu (Which app is using bandwidth)
 $menuTopConsumers = New-Object System.Windows.Controls.MenuItem
@@ -1863,15 +2479,20 @@ $menuReset.Add_Click({
         $script:Config = $defaultConfig.Clone()
         $script:alertWarnTriggered     = $false
         $script:alertExceededTriggered = $false
+        $script:healthData             = $null
+        $script:healthFailStreak       = 0
+        $script:healthOutageAlertSent  = $false
+        $script:lastHealthAlertKey     = ''
         $script:sessionRxBytes = 0L
         $script:sessionTxBytes = 0L
         $script:historyDown.Clear()
         $script:historyUp.Clear()
         Set-ThemeColors 'Auto'
-        Set-Layout 'Stacked'
+        Set-LayoutMode 'Stacked'
         Set-WidgetOpacity 1.0
         Set-FontSizePreset 'Standard'
         Snap-ToPrimaryTaskbar
+        Start-HealthMonitorSample $true
     }
 })
 $menu.Items.Add($menuReset) | Out-Null
@@ -1894,6 +2515,10 @@ $win.Add_Closed({
         if ($script:topConsumerPs) {
             $script:topConsumerPs.Dispose()
             $script:topConsumerPs = $null
+        }
+        if ($script:healthPs) {
+            $script:healthPs.Dispose()
+            $script:healthPs = $null
         }
         if ($script:appMutex) {
             $script:appMutex.ReleaseMutex()
@@ -2125,7 +2750,13 @@ function Show-CapNotification([string]$title, [string]$msg, [string]$icon = 'War
             $script:capNotifyIcon = New-Object System.Windows.Forms.NotifyIcon
             $script:capNotifyIcon.Icon = [System.Drawing.SystemIcons]::Warning
         }
-        $tipIcon = if ($icon -eq 'Error') { [System.Windows.Forms.ToolTipIcon]::Error } else { [System.Windows.Forms.ToolTipIcon]::Warning }
+        $tipIcon = if ($icon -eq 'Error') {
+            [System.Windows.Forms.ToolTipIcon]::Error
+        } elseif ($icon -eq 'Info') {
+            [System.Windows.Forms.ToolTipIcon]::Info
+        } else {
+            [System.Windows.Forms.ToolTipIcon]::Warning
+        }
         $script:capNotifyIcon.Visible = $true
         $script:capNotifyIcon.ShowBalloonTip(7000, $title, $msg, $tipIcon)
 
@@ -2284,7 +2915,7 @@ function Update-Sparkline([double]$rx, [double]$tx) {
     foreach ($v in $script:historyDown) { if ($v -gt $maxVal) { $maxVal = $v } }
     foreach ($v in $script:historyUp)   { if ($v -gt $maxVal) { $maxVal = $v } }
 
-    $w = 210.0
+    $w = 232.0
     $h = 34.0
     $n = $script:historyDown.Count
     if ($n -lt 2) { return }
@@ -2377,8 +3008,9 @@ $timer.Add_Tick({
     # Update 30-Second Sparkline History
     Update-Sparkline $dRx $dTx
 
-    # Check Top Consumer async background sampler result
+    # Check Top Consumer & Internet Health async background sampler results
     Check-TopConsumerSample
+    Check-HealthMonitorSample
 
     # Asynchronous Non-Blocking Ping & Auto-Theme Taskbar Check (every ~2 seconds)
     $script:tickCounter++
@@ -2416,6 +3048,11 @@ $timer.Add_Tick({
                 $script:currentPing = -1
             }
         }
+    }
+
+    # Periodic Internet Health Monitor 3-Layer Sample (every ~5 seconds)
+    if ($script:tickCounter % 5 -eq 0) {
+        Start-HealthMonitorSample $false
     }
 
     # Periodic Top Consumer Background Sample (every ~10 seconds)
@@ -2473,7 +3110,7 @@ $timer.Add_Tick({
                     $tipCapPercent.Text = '{0:N1}%' -f $rawPct
                 }
                 if ($tipCapFill) {
-                    $tipCapFill.Width = [Math]::Max(2.0, ($barPct / 100.0) * 210.0)
+                    $tipCapFill.Width = [Math]::Max(2.0, ($barPct / 100.0) * 232.0)
                 }
 
                 if ($usedBytes -gt ($capBytes * 0.9) -or $rawPct -ge 90.0) {
@@ -2524,33 +3161,6 @@ $timer.Add_Tick({
             }
         }
 
-        if ($script:Config.PingTarget -eq 'Off' -or $script:Config.PingTarget -eq 'Disabled') {
-            $tipPingText.Text = 'Off'
-            $tipPingDot.Fill  = $brushConverter.ConvertFromString('#555555')
-        } elseif ($null -eq $script:currentPing) {
-            $tipPingText.Text = 'Checking...'
-            $tipPingDot.Fill  = $brushConverter.ConvertFromString('#808080')
-        } elseif ($script:currentPing -eq -2) {
-            $tipPingText.Text = 'Off'
-            $tipPingDot.Fill  = $brushConverter.ConvertFromString('#555555')
-        } elseif ($script:currentPing -lt 0) {
-            $tipPingText.Text = 'Offline'
-            $tipPingDot.Fill  = $brushConverter.ConvertFromString('#FF4D4D')
-        } else {
-            $targetLabel = if ($script:Config.PingTarget -eq 'Gateway' -or -not $script:Config.PingTarget) { ' (Router)' }
-                           elseif ($script:Config.PingTarget -eq '8.8.8.8') { ' (Google)' }
-                           elseif ($script:Config.PingTarget -eq '1.1.1.1') { ' (Cloudflare)' }
-                           else { '' }
-            $tipPingText.Text = "$($script:currentPing) ms$targetLabel"
-            if ($script:currentPing -lt 80) {
-                $tipPingDot.Fill = $brushConverter.ConvertFromString('#38E1B0')
-            } elseif ($script:currentPing -lt 150) {
-                $tipPingDot.Fill = $brushConverter.ConvertFromString('#FFA447')
-            } else {
-                $tipPingDot.Fill = $brushConverter.ConvertFromString('#FF6060')
-            }
-        }
-
         $activeIfaces = Get-TargetInterfaces
         if ($activeIfaces.Count -gt 0) {
             $iface = $activeIfaces[0]
@@ -2574,15 +3184,150 @@ $timer.Add_Tick({
                 $g = $iface.GetIPProperties().GatewayAddresses | 
                     Where-Object { $_.Address.ToString() -ne '0.0.0.0' -and $_.Address.ToString() -ne '::' }
                 $gwStr = if ($g) { $g[0].Address.ToString() } else { '--' }
-                if ($gwStr -ne '--') { $script:currentGateway = $gwStr }
+                if ($gwStr -ne '--') { $script:currentGateway = $gwStr } else { $script:currentGateway = $null }
 
                 if ($tipIpGateway) {
                     $tipIpGateway.Text = "$ipStr / $gwStr"
                 }
             } catch { }
         } else {
+            $script:currentGateway = $null
             $tipAdapterName.Text = 'Disconnected'
             if ($tipIpGateway) { $tipIpGateway.Text = '-- / --' }
+        }
+
+        # Update 3-Layer Internet Health Monitor Section & Taskbar Indicator Dot
+        if ($tipHealthSection) {
+            if ($script:Config.HealthMonitorEnabled) {
+                $tipHealthSection.Visibility = [System.Windows.Visibility]::Visible
+                $cHealthOk   = $brushConverter.ConvertFromString('#38E1B0')
+                $cHealthWarn = $brushConverter.ConvertFromString('#FFA447')
+                $cHealthFail = $brushConverter.ConvertFromString('#FF4D4D')
+                $cHealthErrT = $brushConverter.ConvertFromString('#FF6B7A')
+                $cHealthNorm = $brushConverter.ConvertFromString('#D0E0F0')
+                $cHealthWait = $brushConverter.ConvertFromString('#808080')
+
+                if ($script:healthData) {
+                    $h = $script:healthData
+                    $tipHealthSummary.Text = $h.DetailStatus
+                    if ($h.OverallState -eq 'Healthy') {
+                        $tipHealthSummary.Foreground = $cHealthOk
+                        if ($healthStatusDot) { $healthStatusDot.Visibility = [System.Windows.Visibility]::Collapsed }
+                    } elseif ($h.OverallState -eq 'Warn') {
+                        $tipHealthSummary.Foreground = $cHealthWarn
+                        if ($healthStatusDot) {
+                            $healthStatusDot.Fill = $cHealthWarn
+                            $healthStatusDot.Visibility = [System.Windows.Visibility]::Visible
+                        }
+                    } else {
+                        $tipHealthSummary.Foreground = $cHealthErrT
+                        if ($healthStatusDot) {
+                            $healthStatusDot.Fill = $cHealthFail
+                            $healthStatusDot.Visibility = [System.Windows.Visibility]::Visible
+                        }
+                    }
+
+                    # Layer 1: Gateway
+                    $tipHealthGwText.Text = $h.Gateway.Text
+                    if ($h.Gateway.State -eq 'Ok') {
+                        $tipHealthGwDot.Fill = $cHealthOk; $tipHealthGwText.Foreground = $cHealthNorm
+                    } elseif ($h.Gateway.State -eq 'Warn') {
+                        $tipHealthGwDot.Fill = $cHealthWarn; $tipHealthGwText.Foreground = $cHealthWarn
+                    } else {
+                        $tipHealthGwDot.Fill = $cHealthFail; $tipHealthGwText.Foreground = $cHealthErrT
+                    }
+
+                    # Layer 2: Internet
+                    $tipHealthNetText.Text = $h.Internet.Text
+                    if ($h.Internet.State -eq 'Ok') {
+                        $tipHealthNetDot.Fill = $cHealthOk; $tipHealthNetText.Foreground = $cHealthNorm
+                    } elseif ($h.Internet.State -eq 'Warn') {
+                        $tipHealthNetDot.Fill = $cHealthWarn; $tipHealthNetText.Foreground = $cHealthWarn
+                    } else {
+                        $tipHealthNetDot.Fill = $cHealthFail; $tipHealthNetText.Foreground = $cHealthErrT
+                    }
+
+                    # Layer 3: DNS
+                    $tipHealthDnsText.Text = $h.Dns.Text
+                    if ($h.Dns.State -eq 'Ok') {
+                        $tipHealthDnsDot.Fill = $cHealthOk; $tipHealthDnsText.Foreground = $cHealthNorm
+                    } elseif ($h.Dns.State -eq 'Warn') {
+                        $tipHealthDnsDot.Fill = $cHealthWarn; $tipHealthDnsText.Foreground = $cHealthWarn
+                    } else {
+                        $tipHealthDnsDot.Fill = $cHealthFail; $tipHealthDnsText.Foreground = $cHealthErrT
+                    }
+                } else {
+                    $tipHealthSummary.Text       = 'Checking...'
+                    $tipHealthSummary.Foreground = $cHealthWait
+                    $tipHealthGwDot.Fill         = $cHealthWait
+                    $tipHealthGwText.Text        = 'Checking...'
+                    $tipHealthGwText.Foreground  = $cHealthNorm
+                    $tipHealthNetDot.Fill        = $cHealthWait
+                    $tipHealthNetText.Text       = 'Checking...'
+                    $tipHealthNetText.Foreground = $cHealthNorm
+                    $tipHealthDnsDot.Fill        = $cHealthWait
+                    $tipHealthDnsText.Text       = 'Checking...'
+                    $tipHealthDnsText.Foreground = $cHealthNorm
+                    if ($healthStatusDot) { $healthStatusDot.Visibility = [System.Windows.Visibility]::Collapsed }
+                }
+            } else {
+                $tipHealthSection.Visibility = [System.Windows.Visibility]::Collapsed
+                if ($healthStatusDot) { $healthStatusDot.Visibility = [System.Windows.Visibility]::Collapsed }
+            }
+        }
+
+        # Header Ping / Exact Failure Badge (replaces generic "Offline" with exact failing layer)
+        $cTipMuted = $brushConverter.ConvertFromString('#A0B4C8')
+        if ($script:Config.HealthMonitorEnabled -and $script:healthData -and $script:healthData.OverallState -eq 'Fail') {
+            $tipPingText.Text       = $script:healthData.ShortStatus
+            $tipPingText.Foreground = $brushConverter.ConvertFromString('#FF6B7A')
+            $tipPingDot.Fill        = $brushConverter.ConvertFromString('#FF4D4D')
+        } elseif ($script:Config.PingTarget -eq 'Off' -or $script:Config.PingTarget -eq 'Disabled' -or $script:currentPing -eq -2) {
+            if ($script:Config.HealthMonitorEnabled -and $script:healthData) {
+                $tipPingText.Text = $script:healthData.ShortStatus
+                if ($script:healthData.OverallState -eq 'Healthy') {
+                    $tipPingText.Foreground = $brushConverter.ConvertFromString('#38E1B0')
+                    $tipPingDot.Fill        = $brushConverter.ConvertFromString('#38E1B0')
+                } else {
+                    $tipPingText.Foreground = $brushConverter.ConvertFromString('#FFA447')
+                    $tipPingDot.Fill        = $brushConverter.ConvertFromString('#FFA447')
+                }
+            } else {
+                $tipPingText.Text       = 'Off'
+                $tipPingText.Foreground = $cTipMuted
+                $tipPingDot.Fill        = $brushConverter.ConvertFromString('#555555')
+            }
+        } elseif ($null -eq $script:currentPing) {
+            $tipPingText.Text       = 'Checking...'
+            $tipPingText.Foreground = $cTipMuted
+            $tipPingDot.Fill        = $brushConverter.ConvertFromString('#808080')
+        } elseif ($script:currentPing -lt 0) {
+            $failBadge = if ($activeIfaces.Count -eq 0) {
+                'No Adapter'
+            } elseif (($script:Config.PingTarget -eq 'Gateway' -or -not $script:Config.PingTarget) -and -not $script:currentGateway) {
+                'No Gateway'
+            } elseif ($script:Config.PingTarget -eq 'Gateway' -or -not $script:Config.PingTarget) {
+                'Gateway Down'
+            } else {
+                'Ping Timeout'
+            }
+            $tipPingText.Text       = $failBadge
+            $tipPingText.Foreground = $brushConverter.ConvertFromString('#FF6B7A')
+            $tipPingDot.Fill        = $brushConverter.ConvertFromString('#FF4D4D')
+        } else {
+            $targetLabel = if ($script:Config.PingTarget -eq 'Gateway' -or -not $script:Config.PingTarget) { ' (Router)' }
+                           elseif ($script:Config.PingTarget -eq '8.8.8.8') { ' (Google)' }
+                           elseif ($script:Config.PingTarget -eq '1.1.1.1') { ' (Cloudflare)' }
+                           else { '' }
+            $tipPingText.Text       = "$($script:currentPing) ms$targetLabel"
+            $tipPingText.Foreground = $cTipMuted
+            if ($script:currentPing -lt 80) {
+                $tipPingDot.Fill = $brushConverter.ConvertFromString('#38E1B0')
+            } elseif ($script:currentPing -lt 150) {
+                $tipPingDot.Fill = $brushConverter.ConvertFromString('#FFA447')
+            } else {
+                $tipPingDot.Fill = $brushConverter.ConvertFromString('#FF6060')
+            }
         }
     }
 
@@ -2592,8 +3337,9 @@ $timer.Add_Tick({
     }
 })
 
-# Kick off initial background top consumers poll
+# Kick off initial background top consumers & 3-layer internet health probes
 Start-TopConsumerSample $true
+Start-HealthMonitorSample $true
 
 $timer.Start()
 
