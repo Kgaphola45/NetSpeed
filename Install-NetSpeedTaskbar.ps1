@@ -188,5 +188,18 @@ if (-not $Quiet) {
 
 if (-not $NoLaunch -and (Test-Path $targetExe)) {
     if (-not $Quiet) { Write-Host "Launching NetSpeedTaskbar..." -ForegroundColor Green }
-    Start-Process -FilePath $targetExe -WorkingDirectory $installDir
+    try {
+        Start-Process -FilePath $targetExe -WorkingDirectory $installDir -ErrorAction Stop
+    } catch {
+        if (-not $Quiet) {
+            Write-Host ""
+            Write-Host "Could not launch $targetExe" -ForegroundColor Red
+            Write-Host "Reason: $($_.Exception.Message)" -ForegroundColor Yellow
+            if ($_.Exception.Message -match 'Application Control') {
+                Write-Host "Windows Smart App Control / Application Control is blocking this unsigned local build." -ForegroundColor Yellow
+                Write-Host "To run compiled .exe builds under Application Control, sign the release with a trusted Authenticode certificate (see RELEASE_SECURITY_GUIDE.md)." -ForegroundColor Gray
+            }
+        }
+        exit 1
+    }
 }

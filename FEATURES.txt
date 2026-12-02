@@ -302,8 +302,13 @@ data cap:
     Process, PID, Local Endpoint, Remote Endpoint, and State with search and
     Established/All filter.
   * Wi-Fi & Adapters: Active adapter & Wi-Fi diagnostics (SSID, Signal %/dBm,
-    Band/Channel, Link Speed, IPv4, Gateway, DNS), full adapter list, Flush
-    DNS, and on-demand Public IP lookup.
+    Band/Channel, Link Speed, IPv4/IPv6, Gateway, DNS), full adapter list with
+    [Physical]/[VPN]/[Virtual] tags, Flush DNS, and on-demand Public IP lookup.
+  * Devices on Network: Lists devices on your local network from the Windows
+    neighbor (ARP) table with IP, MAC address, host name, state, and optional
+    on-demand IEEE manufacturer (OUI) vendor lookup. Passive by default with an
+    optional user-triggered Scan Subnet (max /24), randomized/private MAC
+    detection, new-device alerts, right-click copy, and CSV export. Zero admin.
   * Event History: Filterable (All/Errors/Warnings/Info) timestamped log of
     disconnections, outages, adapter changes, restorations, and alerts.
   * Alerts: In-page configuration for Latency, Packet Loss, Low Speed,
