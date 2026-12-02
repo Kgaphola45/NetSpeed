@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     NetSpeedTaskbar - Windows 11 Native Network Speed Taskbar Widget
 .DESCRIPTION
@@ -901,6 +901,107 @@ public static class Win32 {
         } catch { }
         return false;
     }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct DWM_MARGINS {
+        public int cxLeftWidth;
+        public int cxRightWidth;
+        public int cyTopHeight;
+        public int cyBottomHeight;
+    }
+
+    [DllImport("dwmapi.dll", PreserveSig = true)]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int dwAttribute, ref int pvAttribute, int cbAttribute);
+
+    [DllImport("dwmapi.dll", PreserveSig = true)]
+    private static extern int DwmExtendFrameIntoClientArea(IntPtr hwnd, ref DWM_MARGINS pMarInset);
+
+    public static int MakeColorRef(byte r, byte g, byte b) {
+        return (b << 16) | (g << 8) | r;
+    }
+
+    private static int GetWindowsBuildNumber() {
+        try {
+            using (var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion")) {
+                if (key != null) {
+                    var ub = key.GetValue("CurrentBuildNumber") as string;
+                    int b;
+                    if (!string.IsNullOrEmpty(ub) && int.TryParse(ub, out b)) return b;
+                }
+            }
+        } catch { }
+        return Environment.OSVersion.Version.Build;
+    }
+
+    public static bool ApplyWindowChrome(IntPtr hwnd, bool isDark, int captionColorRef, int textColorRef, int borderColorRef, bool tryMica) {
+        bool micaApplied = false;
+        if (hwnd == IntPtr.Zero) return false;
+        try {
+            int build = GetWindowsBuildNumber();
+            int darkVal = isDark ? 1 : 0;
+            // DWMWA_USE_IMMERSIVE_DARK_MODE (20 on Win10 20H1+ / Win11, 19 on older Win10 1903/1909)
+            if (DwmSetWindowAttribute(hwnd, 20, ref darkVal, sizeof(int)) != 0) {
+                try { DwmSetWindowAttribute(hwnd, 19, ref darkVal, sizeof(int)); } catch { }
+            }
+
+            if (build >= 22000) {
+                // DWMWA_BORDER_COLOR (34), DWMWA_CAPTION_COLOR (35), DWMWA_TEXT_COLOR (36)
+                try { DwmSetWindowAttribute(hwnd, 34, ref borderColorRef, sizeof(int)); } catch { }
+                try { DwmSetWindowAttribute(hwnd, 35, ref captionColorRef, sizeof(int)); } catch { }
+                try { DwmSetWindowAttribute(hwnd, 36, ref textColorRef, sizeof(int)); } catch { }
+            }
+
+            if (tryMica && build >= 22621) {
+                try {
+                    // Extend frame into client area so Mica renders behind transparent WPF root
+                    var m = new DWM_MARGINS { cxLeftWidth = -1, cxRightWidth = -1, cyTopHeight = -1, cyBottomHeight = -1 };
+                    DwmExtendFrameIntoClientArea(hwnd, ref m);
+                    // DWMWA_SYSTEMBACKDROP_TYPE = 38, DWMSBT_MAINWINDOW (Mica) = 2
+                    int backdrop = 2;
+                    if (DwmSetWindowAttribute(hwnd, 38, ref backdrop, sizeof(int)) == 0) {
+                        micaApplied = true;
+                    }
+                } catch { micaApplied = false; }
+            }
+        } catch { }
+        return micaApplied;
+    }
+
+    public static bool GetSystemAppsUseLightTheme() {
+        try {
+            using (var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Themes\Personalize")) {
+                if (key != null) {
+                    object val = key.GetValue("AppsUseLightTheme");
+                    if (val != null) return Convert.ToInt32(val) == 1;
+                }
+            }
+        } catch { }
+        return false;
+    }
+
+    public static string GetWindowsAccentHex(bool isDark) {
+        try {
+            using (var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"SOFTWARE\Microsoft\Windows\DWM")) {
+                if (key != null) {
+                    object val = key.GetValue("AccentColor");
+                    if (val != null) {
+                        uint abgr = unchecked((uint)Convert.ToInt32(val));
+                        byte r = (byte)(abgr & 0xFF);
+                        byte g = (byte)((abgr >> 8) & 0xFF);
+                        byte b = (byte)((abgr >> 16) & 0xFF);
+                        // Ensure readable contrast in dark mode by gently lifting very dark accents
+                        if (isDark && (0.299 * r + 0.587 * g + 0.114 * b) < 110) {
+                            r = (byte)Math.Min(255, r + 65);
+                            g = (byte)Math.Min(255, g + 65);
+                            b = (byte)Math.Min(255, b + 65);
+                        }
+                        return string.Format("#{0:X2}{1:X2}{2:X2}", r, g, b);
+                    }
+                }
+            }
+        } catch { }
+        return isDark ? "#60CDFF" : "#0067C0";
+    }
 }
 "@
 if (-not ([System.Management.Automation.PSTypeName]'Win32').Type) {
@@ -937,8 +1038,13 @@ $defaultConfig = @{
     ShowMiniDashboard  = $false            # Show optional Floating Mini Dashboard window
     MiniDashLeft       = $null             # Saved X position of Floating Mini Dashboard
     MiniDashTop        = $null             # Saved Y position of Floating Mini Dashboard
-    DashboardTheme     = 'Dark'            # Unified Window theme: Dark, Light
+    DashboardTheme     = 'System'          # Unified Window theme: System, Dark, Light
     LastDashboardPage  = 'Overview'        # Preserves last selected page in Unified Window
+    DashboardWidth     = 1040              # Persisted Unified Window width
+    DashboardHeight    = 700               # Persisted Unified Window height
+    DashboardLeft      = -1                # Persisted Unified Window X (-1 = CenterScreen)
+    DashboardTop       = -1                # Persisted Unified Window Y (-1 = CenterScreen)
+    SidebarCollapsed   = $false            # Persisted sidebar collapse state (icons-only mode)
     ShowSpeedBar       = $false            # Optional subtle horizontal saturation bar beneath taskbar numbers
     IspPlanMbps        = 100.0             # ISP plan speed in Mbps used to scale the Taskbar Speed Bar
     GlobalHotkeysEnabled = $false          # Optional global hotkeys (Ctrl+Alt+N/M/D/W)
@@ -1026,8 +1132,13 @@ function Load-Config {
             if ($null -ne $cfg.ShowTrayIcon)       { $cfg.ShowTrayIcon       = [bool]$cfg.ShowTrayIcon }       else { $cfg.ShowTrayIcon       = $false }
             if ($null -ne $cfg.ShowTaskbarWidget)  { $cfg.ShowTaskbarWidget  = [bool]$cfg.ShowTaskbarWidget }  else { $cfg.ShowTaskbarWidget  = $true }
             if ($null -ne $cfg.ShowMiniDashboard)  { $cfg.ShowMiniDashboard  = [bool]$cfg.ShowMiniDashboard }  else { $cfg.ShowMiniDashboard  = $false }
-            if (-not $cfg.DashboardTheme)          { $cfg.DashboardTheme     = 'Dark' }
+            if (-not $cfg.DashboardTheme)          { $cfg.DashboardTheme     = 'System' }
             if (-not $cfg.LastDashboardPage)       { $cfg.LastDashboardPage  = 'Overview' }
+            if ($null -ne $cfg.DashboardWidth -and [double]$cfg.DashboardWidth -ge 900)  { $cfg.DashboardWidth  = [double]$cfg.DashboardWidth }  else { $cfg.DashboardWidth  = 1040.0 }
+            if ($null -ne $cfg.DashboardHeight -and [double]$cfg.DashboardHeight -ge 580) { $cfg.DashboardHeight = [double]$cfg.DashboardHeight } else { $cfg.DashboardHeight = 700.0 }
+            if ($null -ne $cfg.DashboardLeft)      { $cfg.DashboardLeft      = [double]$cfg.DashboardLeft } else { $cfg.DashboardLeft = -1.0 }
+            if ($null -ne $cfg.DashboardTop)       { $cfg.DashboardTop       = [double]$cfg.DashboardTop }  else { $cfg.DashboardTop  = -1.0 }
+            if ($null -ne $cfg.SidebarCollapsed)   { $cfg.SidebarCollapsed   = [bool]$cfg.SidebarCollapsed } else { $cfg.SidebarCollapsed = $false }
             if ($null -ne $cfg.ShowSpeedBar)       { $cfg.ShowSpeedBar       = [bool]$cfg.ShowSpeedBar }       else { $cfg.ShowSpeedBar = $false }
             if ($null -ne $cfg.IspPlanMbps -and [double]$cfg.IspPlanMbps -gt 0) { $cfg.IspPlanMbps = [double]$cfg.IspPlanMbps } else { $cfg.IspPlanMbps = 100.0 }
             if ($null -ne $cfg.GlobalHotkeysEnabled) { $cfg.GlobalHotkeysEnabled = [bool]$cfg.GlobalHotkeysEnabled } else { $cfg.GlobalHotkeysEnabled = $false }
@@ -3296,7 +3407,7 @@ function Record-AnalyticsSample([double]$downBps, [double]$upBps, [int]$latencyM
         LossPct      = $lossPct
         QualityScore = $qualityScore
     })
-    while ($script:analyticsHistory.Count -gt 180) {
+    while ($script:analyticsHistory.Count -gt 3600) {
         $script:analyticsHistory.RemoveAt(0)
     }
 }
@@ -6039,37 +6150,143 @@ function Start-UnifiedDiagnostics {
     $t.Start()
 }
 
-function Apply-UnifiedTheme([string]$themeName) {
+$script:appIconCache = @{}
+function Get-ProcessIconSource([string]$exeName) {
+    if ([string]::IsNullOrWhiteSpace($exeName)) { return $null }
+    $key = $exeName.ToLower()
+    if ($script:appIconCache.ContainsKey($key)) { return $script:appIconCache[$key] }
+    $img = $null
+    try {
+        $procName = [System.IO.Path]::GetFileNameWithoutExtension($exeName)
+        $proc = Get-Process -Name $procName -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($proc -and $proc.MainModule -and $proc.MainModule.FileName -and (Test-Path $proc.MainModule.FileName)) {
+            $ico = [System.Drawing.Icon]::ExtractAssociatedIcon($proc.MainModule.FileName)
+            if ($ico) {
+                $bmpSrc = [System.Windows.Interop.Imaging]::CreateBitmapSourceFromHIcon(
+                    $ico.Handle,
+                    [System.Windows.Int32Rect]::Empty,
+                    [System.Windows.Media.Imaging.BitmapSizeOptions]::FromWidthAndHeight(16, 16)
+                )
+                $bmpSrc.Freeze()
+                $ico.Dispose()
+                $img = $bmpSrc
+            }
+        }
+    } catch { $img = $null }
+    $script:appIconCache[$key] = $img
+    return $img
+}
+
+function Resolve-UnifiedIsDark([string]$themeMode) {
+    if ($themeMode -eq 'Light') { return $false }
+    if ($themeMode -eq 'Dark')  { return $true }
+    try { return (-not [Win32]::GetSystemAppsUseLightTheme()) } catch { return $true }
+}
+
+function Apply-UnifiedTheme([string]$themeMode) {
     $ctx = $script:dashCtx
     if (-not $ctx -or -not $ctx.Win) { return }
-    $isDark = ($themeName -ne 'Light')
+    if ($themeMode -notin 'System','Dark','Light') { $themeMode = 'System' }
+    $isDark = Resolve-UnifiedIsDark $themeMode
+    $ctx.IsDarkResolved = $isDark
+
+    # Apply DWM title bar dark mode, caption/text/border colors, and Windows 11 Mica backdrop
+    $micaActive = $false
+    try {
+        $hwnd = (New-Object System.Windows.Interop.WindowInteropHelper($ctx.Win)).Handle
+        if ($hwnd -ne [IntPtr]::Zero) {
+            if ($isDark) {
+                $capRef = [Win32]::MakeColorRef(0x20, 0x20, 0x20)
+                $txtRef = [Win32]::MakeColorRef(0xF3, 0xF3, 0xF3)
+                $brdRef = [Win32]::MakeColorRef(0x33, 0x33, 0x33)
+            } else {
+                $capRef = [Win32]::MakeColorRef(0xF3, 0xF3, 0xF3)
+                $txtRef = [Win32]::MakeColorRef(0x1A, 0x1A, 0x1A)
+                $brdRef = [Win32]::MakeColorRef(0xD6, 0xD6, 0xD6)
+            }
+            $micaActive = [Win32]::ApplyWindowChrome($hwnd, $isDark, $capRef, $txtRef, $brdRef, $true)
+            $hwndSrc = [System.Windows.Interop.HwndSource]::FromHwnd($hwnd)
+            if ($hwndSrc -and $hwndSrc.CompositionTarget) {
+                if ($micaActive) {
+                    $hwndSrc.CompositionTarget.BackgroundColor = [System.Windows.Media.Colors]::Transparent
+                } else {
+                    $hwndSrc.CompositionTarget.BackgroundColor = if ($isDark) { [System.Windows.Media.Color]::FromRgb(0x20, 0x20, 0x20) } else { [System.Windows.Media.Color]::FromRgb(0xF3, 0xF3, 0xF3) }
+                }
+            }
+        }
+    } catch { $micaActive = $false }
+    $ctx.MicaActive = $micaActive
+
+    # Windows Accent Color (for selection & focus)
+    $accentHex = try { [Win32]::GetWindowsAccentHex($isDark) } catch { if ($isDark) { '#60CDFF' } else { '#0067C0' } }
+    $accentCol = [System.Windows.Media.ColorConverter]::ConvertFromString($accentHex)
+    $accentBrush = New-Object System.Windows.Media.SolidColorBrush($accentCol)
+    $accentTint  = New-Object System.Windows.Media.SolidColorBrush([System.Windows.Media.Color]::FromArgb(0x22, $accentCol.R, $accentCol.G, $accentCol.B))
+    $accentPress = New-Object System.Windows.Media.SolidColorBrush([System.Windows.Media.Color]::FromArgb(0x36, $accentCol.R, $accentCol.G, $accentCol.B))
+
     $res = $ctx.Win.Resources
+    $res['AccentBrush'] = $accentBrush
+    $res['AccentTint']  = $accentTint
+    $res['AccentPress'] = $accentPress
+    $res['StatusMint']  = $brushConverter.ConvertFromString($(if ($isDark) { '#38E1B0' } else { '#0F8A64' }))
+    $res['StatusAmber'] = $brushConverter.ConvertFromString($(if ($isDark) { '#FFA447' } else { '#C66A00' }))
+    $res['StatusRed']   = $brushConverter.ConvertFromString($(if ($isDark) { '#FF6B7A' } else { '#C42B1C' }))
+
     if ($isDark) {
-        $res['BgRoot']      = $brushConverter.ConvertFromString('#181818')
-        $res['BgSidebar']   = $brushConverter.ConvertFromString('#141414')
-        $res['BgCard']      = $brushConverter.ConvertFromString('#222222')
-        $res['BgCardAlt']   = $brushConverter.ConvertFromString('#1C1C1C')
-        $res['BgInput']     = $brushConverter.ConvertFromString('#141414')
-        $res['BdSubtle']    = $brushConverter.ConvertFromString('#24FFFFFF')
-        $res['FgPrimary']   = $brushConverter.ConvertFromString('#F3F3F3')
-        $res['FgSecondary'] = $brushConverter.ConvertFromString('#A6B7C9')
-        $res['FgMuted']     = $brushConverter.ConvertFromString('#76889B')
-        $res['NavHover']    = $brushConverter.ConvertFromString('#1AFFFFFF')
-        $res['NavActive']   = $brushConverter.ConvertFromString('#2660CDFF')
-        $ctx.BtnThemeToggle.Content = 'Light Mode'
+        $res['BgRoot']        = if ($micaActive) { [System.Windows.Media.Brushes]::Transparent } else { $brushConverter.ConvertFromString('#202020') }
+        $res['BgHeader']      = if ($micaActive) { $brushConverter.ConvertFromString('#33202020') } else { $brushConverter.ConvertFromString('#202020') }
+        $res['BgSidebar']     = if ($micaActive) { $brushConverter.ConvertFromString('#481A1A1A') } else { $brushConverter.ConvertFromString('#191919') }
+        $res['BgCard']        = if ($micaActive) { $brushConverter.ConvertFromString('#9E2B2B2B') } else { $brushConverter.ConvertFromString('#2B2B2B') }
+        $res['BgCardAlt']     = if ($micaActive) { $brushConverter.ConvertFromString('#801E1E1E') } else { $brushConverter.ConvertFromString('#222222') }
+        $res['BgInput']       = if ($micaActive) { $brushConverter.ConvertFromString('#B31E1E1E') } else { $brushConverter.ConvertFromString('#1C1C1C') }
+        $res['BdSubtle']      = $brushConverter.ConvertFromString('#19FFFFFF')
+        $res['BdStrong']      = $brushConverter.ConvertFromString('#2EFFFFFF')
+        $res['GridLineBrush'] = $brushConverter.ConvertFromString('#14FFFFFF')
+        $res['FgPrimary']     = $brushConverter.ConvertFromString('#F3F3F3')
+        $res['FgSecondary']   = $brushConverter.ConvertFromString('#C5C9CE')
+        $res['FgMuted']       = $brushConverter.ConvertFromString('#8E959E')
+        $res['NavHover']      = $brushConverter.ConvertFromString('#12FFFFFF')
+        $res['NavPress']      = $brushConverter.ConvertFromString('#0BFFFFFF')
+        $res['NavActive']     = $brushConverter.ConvertFromString('#16FFFFFF')
+        $res['BtnHover']      = $brushConverter.ConvertFromString('#20FFFFFF')
+        $res['BtnPress']      = $brushConverter.ConvertFromString('#12FFFFFF')
     } else {
-        $res['BgRoot']      = $brushConverter.ConvertFromString('#F3F4F6')
-        $res['BgSidebar']   = $brushConverter.ConvertFromString('#EAECEF')
-        $res['BgCard']      = $brushConverter.ConvertFromString('#FFFFFF')
-        $res['BgCardAlt']   = $brushConverter.ConvertFromString('#F8FAFC')
-        $res['BgInput']     = $brushConverter.ConvertFromString('#FFFFFF')
-        $res['BdSubtle']    = $brushConverter.ConvertFromString('#1E000000')
-        $res['FgPrimary']   = $brushConverter.ConvertFromString('#1A1A1A')
-        $res['FgSecondary'] = $brushConverter.ConvertFromString('#475569')
-        $res['FgMuted']     = $brushConverter.ConvertFromString('#64748B')
-        $res['NavHover']    = $brushConverter.ConvertFromString('#12000000')
-        $res['NavActive']   = $brushConverter.ConvertFromString('#220078D4')
-        $ctx.BtnThemeToggle.Content = 'Dark Mode'
+        $res['BgRoot']        = if ($micaActive) { [System.Windows.Media.Brushes]::Transparent } else { $brushConverter.ConvertFromString('#F3F3F3') }
+        $res['BgHeader']      = if ($micaActive) { $brushConverter.ConvertFromString('#55F3F3F3') } else { $brushConverter.ConvertFromString('#F3F3F3') }
+        $res['BgSidebar']     = if ($micaActive) { $brushConverter.ConvertFromString('#5CEAEAEA') } else { $brushConverter.ConvertFromString('#ECECEC') }
+        $res['BgCard']        = if ($micaActive) { $brushConverter.ConvertFromString('#C4FFFFFF') } else { $brushConverter.ConvertFromString('#FFFFFF') }
+        $res['BgCardAlt']     = if ($micaActive) { $brushConverter.ConvertFromString('#A6F8F9FA') } else { $brushConverter.ConvertFromString('#F8F9FA') }
+        $res['BgInput']       = $brushConverter.ConvertFromString('#FFFFFF')
+        $res['BdSubtle']      = $brushConverter.ConvertFromString('#16000000')
+        $res['BdStrong']      = $brushConverter.ConvertFromString('#2B000000')
+        $res['GridLineBrush'] = $brushConverter.ConvertFromString('#12000000')
+        $res['FgPrimary']     = $brushConverter.ConvertFromString('#1A1A1A')
+        $res['FgSecondary']   = $brushConverter.ConvertFromString('#4B5563')
+        $res['FgMuted']       = $brushConverter.ConvertFromString('#6B7280')
+        $res['NavHover']      = $brushConverter.ConvertFromString('#0D000000')
+        $res['NavPress']      = $brushConverter.ConvertFromString('#08000000')
+        $res['NavActive']     = $brushConverter.ConvertFromString('#12000000')
+        $res['BtnHover']      = $brushConverter.ConvertFromString('#0F000000')
+        $res['BtnPress']      = $brushConverter.ConvertFromString('#1A000000')
+    }
+
+    $ctx.Win.Background = $res['BgRoot']
+
+    # Update Light / Dark / System icon toggle button
+    if ($ctx.BtnThemeToggle) {
+        if ($themeMode -eq 'System') {
+            $ctx.BtnThemeToggle.Content = [string][char]0xE770
+            $ctx.BtnThemeToggle.ToolTip = "Theme: Follow System ($(if ($isDark) { 'Dark' } else { 'Light' })) - Click to switch to Dark"
+            [System.Windows.Automation.AutomationProperties]::SetName($ctx.BtnThemeToggle, 'Theme: Follow System. Switch to Dark theme.')
+        } elseif ($themeMode -eq 'Dark') {
+            $ctx.BtnThemeToggle.Content = [string][char]0xE708
+            $ctx.BtnThemeToggle.ToolTip = 'Theme: Dark - Click to switch to Light'
+            [System.Windows.Automation.AutomationProperties]::SetName($ctx.BtnThemeToggle, 'Theme: Dark. Switch to Light theme.')
+        } else {
+            $ctx.BtnThemeToggle.Content = [string][char]0xE706
+            $ctx.BtnThemeToggle.ToolTip = 'Theme: Light - Click to switch to Follow System'
+            [System.Windows.Automation.AutomationProperties]::SetName($ctx.BtnThemeToggle, 'Theme: Light. Switch to Follow System theme.')
+        }
     }
 }
 
