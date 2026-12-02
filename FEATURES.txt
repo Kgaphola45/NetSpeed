@@ -132,6 +132,12 @@ Hovering over the widget opens a Windows 11 dark-themed diagnostic card showing:
     if download link speed drops below 100 Mbps).
   * Band & Channel: Exact frequency band (2.4 GHz, 5 GHz, or 6 GHz), channel
     number, and Wi-Fi generation (Wi-Fi 4 / 5 / 6 / 6E / 7).
+- Connection Quality Score (0-100 Colored Badge):
+  Combines Latency (30%), Jitter (20%), Packet Loss (25%), DNS Resolution Time
+  (15%), and Link Speed (10%) into a single at-a-glance 0-100 score shown as a
+  color-coded pill badge (Mint 85-100 Excellent, Blue 70-84 Good, Amber 50-69
+  Fair, Red 0-49 Poor/Offline) with live Jitter, Packet Loss, and Link Speed
+  summary beneath it (and in the Internet Health Monitor menu).
 - 3-Layer Internet Health Breakdown:
   Displays overall health status plus individual colored status dots and
   latencies/error reasons for Gateway, Internet, and DNS.

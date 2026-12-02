@@ -66,6 +66,7 @@ A high-performance, seamless network speed monitor built specifically for Window
   - **Windows 11 Fluent Hover Card (Rich Tooltip)**:
     - **Connection Info**: Displays adapter name and active Wi-Fi SSID (e.g. `Wi-Fi (How-Wifi)`) or Ethernet controller.
     - **Wi-Fi Diagnostics (Native Windows WLAN API)**: Automatically appears when on Wi-Fi to show **Signal Strength** (`%` + `dBm` with color-coded dot), **Link Speed** (negotiated Rx/Tx Mbps), **Band** (`2.4 GHz` / `5 GHz` / `6 GHz`), **Channel**, and Wi-Fi standard (`Wi-Fi 4/5/6/6E/7`) — ideal for diagnosing slow Wi-Fi at a glance.
+    - **Connection Quality Score (0–100 Colored Badge)**: Combines **latency**, **jitter**, **packet loss**, **DNS resolution time**, and **link speed** into a single 0–100 score rendered as a color-coded pill badge (`Excellent`, `Good`, `Fair`, `Poor`, or `Offline`) with live jitter and packet loss details.
     - **Network Details**: Real-time Local IPv4 Address and Default Gateway.
     - **Latency (Ping)**: Continuous non-blocking ping to your selected target (Router/Gateway for 0 MB internet, Google 8.8.8.8, Cloudflare 1.1.1.1, or custom) with colored health dot.
     - **Top App Consumer**: Live readout of the highest bandwidth-consuming application (e.g. `Chrome.exe - 4.2 MB/s`).
