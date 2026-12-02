@@ -7241,6 +7241,1657 @@ $menuExit.Add_Click({
 $menu.Items.Add($menuExit) | Out-Null
 
 # ------------------------------------------------------------------------------
+# 9g. Unified Main Application Window (Single-Window Fluent UI - All 9 Pages)
+# ------------------------------------------------------------------------------
+$script:dashWindow     = $null
+$script:dashCtx        = $null
+$script:dashRefreshAct = $null
+$script:tcpConnPs      = $null
+$script:tcpConnAsync   = $null
+$script:tcpConnData    = @()
+$script:tcpConnTimer   = $null
+$script:uDiagPs        = $null
+$script:uDiagAsync     = $null
+$script:uDiagTimer     = $null
+$script:uDiagResults   = @()
+
+function Stop-UnifiedDiagnostics {
+    if ($script:uDiagTimer) { try { $script:uDiagTimer.Stop() } catch { }; $script:uDiagTimer = $null }
+    if ($script:uDiagPs) {
+        try { $script:uDiagPs.Stop() } catch { }
+        try { $script:uDiagPs.Dispose() } catch { }
+        $script:uDiagPs    = $null
+        $script:uDiagAsync = $null
+    }
+}
+
+function Start-TcpConnectionsSnapshot {
+    if ($script:tcpConnPs) { return }
+    try {
+        $ps = [powershell]::Create()
+        [void]$ps.AddScript({
+            try {
+                $procMap = @{}
+                Get-Process -ErrorAction SilentlyContinue | ForEach-Object { $procMap[$_.Id] = $_.ProcessName }
+                $conns = Get-NetTCPConnection -ErrorAction SilentlyContinue |
+                    Where-Object { $_.State -ne 'Bound' } |
+                    Sort-Object @{Expression={ if ($_.State -eq 'Established') { 0 } elseif ($_.State -eq 'Listen') { 1 } else { 2 } }}, OwningProcess |
+                    Select-Object -First 150
+                $rows = @()
+                foreach ($c in $conns) {
+                    $pidVal = [int]$c.OwningProcess
+                    $pName  = if ($procMap.ContainsKey($pidVal)) { $procMap[$pidVal] } elseif ($pidVal -eq 0) { 'System Idle' } elseif ($pidVal -eq 4) { 'System' } else { "PID $pidVal" }
+                    $rows += [PSCustomObject]@{
+                        Process    = $pName
+                        Pid        = $pidVal
+                        LocalAddr  = "$($c.LocalAddress):$($c.LocalPort)"
+                        RemoteAddr = "$($c.RemoteAddress):$($c.RemotePort)"
+                        State      = $c.State.ToString()
+                    }
+                }
+                return @($rows)
+            } catch {
+                return @()
+            }
+        })
+        $script:tcpConnPs    = $ps
+        $script:tcpConnAsync = $ps.BeginInvoke()
+
+        $t = New-Object System.Windows.Threading.DispatcherTimer
+        $t.Interval = [TimeSpan]::FromMilliseconds(150)
+        $script:tcpConnTimer = $t
+        $t.Add_Tick({
+            if ($script:tcpConnAsync -and $script:tcpConnAsync.IsCompleted) {
+                if ($script:tcpConnTimer) { $script:tcpConnTimer.Stop(); $script:tcpConnTimer = $null }
+                try {
+                    $script:tcpConnData = @($script:tcpConnPs.EndInvoke($script:tcpConnAsync))
+                } catch { $script:tcpConnData = @() }
+                finally {
+                    if ($script:tcpConnPs) { $script:tcpConnPs.Dispose(); $script:tcpConnPs = $null; $script:tcpConnAsync = $null }
+                }
+                if ($script:dashCtx -and $script:dashCtx.ActivePage -eq 'Connections' -and $script:dashRefreshAct) {
+                    & $script:dashRefreshAct $true
+                }
+            }
+        })
+        $t.Start()
+    } catch { }
+}
+
+function Start-UnifiedDiagnostics {
+    param(
+        [string]$TestType = 'Full',
+        [string]$CustomTarget = ''
+    )
+    $ctx = $script:dashCtx
+    if (-not $ctx -or -not $ctx.Win -or -not $ctx.Win.IsLoaded) { return }
+
+    Stop-UnifiedDiagnostics
+
+    if ($TestType -eq 'Traceroute' -and [string]::IsNullOrWhiteSpace($CustomTarget)) {
+        $CustomTarget = $ctx.TxtTraceTarget.Text.Trim()
+        if ([string]::IsNullOrWhiteSpace($CustomTarget)) { $CustomTarget = '1.1.1.1' }
+    }
+
+    $titleMap = @{
+        'Full'         = 'Full Network Diagnostic Report'
+        'Internet'     = 'Internet Connectivity Test'
+        'Gateway'      = 'Gateway Ping Test'
+        'Latency'      = 'External Latency Test'
+        'PacketLoss'   = 'Packet Loss Test (10 Packets)'
+        'Dns'          = 'DNS Resolution Test'
+        'DnsBenchmark' = 'DNS Server Benchmark'
+        'Traceroute'   = "Traceroute to $CustomTarget"
+    }
+    $ctx.DiagActiveTitle = if ($titleMap.ContainsKey($TestType)) { $titleMap[$TestType] } else { 'Network Diagnostics' }
+    $ctx.DiagStatusLbl.Text = "Running: $($ctx.DiagActiveTitle)..."
+    $ctx.DiagProgress.Visibility = [System.Windows.Visibility]::Visible
+    $ctx.DiagProgress.IsIndeterminate = $true
+    $ctx.BtnDiagCancel.IsEnabled = $true
+    $ctx.DiagResultsPanel.Children.Clear()
+
+    $activeIfaces = Get-TargetInterfaces
+    $hasAdapter   = ($activeIfaces.Count -gt 0)
+    $adapterName  = if ($hasAdapter) { "$($activeIfaces[0].Name) ($($activeIfaces[0].Description))" } else { '' }
+    $gwIp = ''
+    if ($hasAdapter) {
+        try {
+            $g = $activeIfaces[0].GetIPProperties().GatewayAddresses | Where-Object { $_.Address.ToString() -ne '0.0.0.0' -and $_.Address.ToString() -ne '::' }
+            if ($g) { $gwIp = $g[0].Address.ToString() }
+        } catch { }
+    }
+    $extTarget = if ($script:Config.HealthInternetTarget -and $script:Config.HealthInternetTarget -ne 'Auto') { [string]$script:Config.HealthInternetTarget } else { '1.1.1.1' }
+    $dnsHost   = if ($script:Config.HealthDnsHost) { [string]$script:Config.HealthDnsHost } else { 'dns.msftncsi.com' }
+
+    $ps = [powershell]::Create()
+    [void]$ps.AddScript({
+        param([string]$testType, [bool]$hasAdapter, [string]$adapterName, [string]$gwIp, [string]$extTarget, [string]$dnsHost, [string]$customTarget)
+
+        $results = New-Object 'System.Collections.Generic.List[PSCustomObject]'
+
+        function Run-PingBurst([string]$hostIp, [int]$count, [int]$timeoutMs) {
+            $p = [System.Net.NetworkInformation.Ping]::new()
+            $rtts = New-Object 'System.Collections.Generic.List[int]'
+            $sent = 0; $lost = 0; $lastErr = ''
+            try {
+                for ($i = 0; $i -lt $count; $i++) {
+                    $sent++
+                    try {
+                        $rep = $p.Send($hostIp, $timeoutMs)
+                        if ($rep.Status -eq [System.Net.NetworkInformation.IPStatus]::Success) { $rtts.Add([int]$rep.RoundtripTime) }
+                        else { $lost++; $lastErr = $rep.Status.ToString() }
+                    } catch { $lost++; $lastErr = 'Error' }
+                    if ($i -lt ($count - 1)) { Start-Sleep -Milliseconds 110 }
+                }
+            } finally { $p.Dispose() }
+            $lossPct = if ($sent -gt 0) { [Math]::Round(($lost / [double]$sent) * 100.0, 1) } else { 100.0 }
+            $min = -1; $avg = -1; $max = -1; $jit = 0
+            if ($rtts.Count -gt 0) {
+                $min = ($rtts | Measure-Object -Minimum).Minimum
+                $max = ($rtts | Measure-Object -Maximum).Maximum
+                $avg = [int][Math]::Round(($rtts | Measure-Object -Average).Average)
+                if ($rtts.Count -ge 2) {
+                    $ds = 0.0
+                    for ($j = 1; $j -lt $rtts.Count; $j++) { $ds += [Math]::Abs($rtts[$j] - $rtts[$j - 1]) }
+                    $jit = [int][Math]::Round($ds / ($rtts.Count - 1))
+                }
+            }
+            return @{ Sent = $sent; Recv = ($sent - $lost); Lost = $lost; LossPct = $lossPct; Min = $min; Avg = $avg; Max = $max; Jitter = $jit; LastErr = $lastErr }
+        }
+
+        function Run-DnsCheck([string]$hostName) {
+            $sw = [System.Diagnostics.Stopwatch]::StartNew()
+            $code = [Win32]::ProbeDns($hostName)
+            $sw.Stop()
+            $ips = @()
+            if ($code -eq 0) {
+                try { $ips = @([System.Net.Dns]::GetHostAddresses($hostName) | Select-Object -First 3 | ForEach-Object { $_.IPAddressToString }) } catch { }
+            }
+            return @{ Ok = ($code -eq 0); Code = $code; Ms = [int]$sw.ElapsedMilliseconds; Ips = ($ips -join ', ') }
+        }
+
+        if ($testType -eq 'Full' -or $testType -eq 'Internet') {
+            if ($hasAdapter) { $results.Add([PSCustomObject]@{ Name = '1. Active Network Adapter'; Status = 'Healthy'; ResponseTime = 'Connected'; Info = $adapterName }) }
+            else { $results.Add([PSCustomObject]@{ Name = '1. Active Network Adapter'; Status = 'Failure'; ResponseTime = 'Disconnected'; Info = 'No active physical network adapter detected.' }) }
+        }
+
+        if ($testType -eq 'Full' -or $testType -eq 'Gateway' -or $testType -eq 'Internet') {
+            $label = if ($testType -eq 'Full') { '2. Default Gateway Ping' } else { 'Gateway Ping Test' }
+            if (-not $hasAdapter -or [string]::IsNullOrWhiteSpace($gwIp)) {
+                $results.Add([PSCustomObject]@{ Name = $label; Status = 'Failure'; ResponseTime = '--'; Info = 'No default gateway configured (check Wi-Fi/Ethernet or DHCP).' })
+            } else {
+                $r = Run-PingBurst $gwIp $(if ($testType -eq 'Gateway') { 4 } else { 2 }) 1000
+                if ($r.Recv -gt 0) {
+                    $st = if ($r.Avg -gt 50 -or $r.Lost -gt 0) { 'Warning' } else { 'Healthy' }
+                    $results.Add([PSCustomObject]@{ Name = $label; Status = $st; ResponseTime = "$($r.Avg) ms"; Info = "Target: $gwIp | Min/Avg/Max: $($r.Min)/$($r.Avg)/$($r.Max) ms | Loss: $($r.LossPct)%" })
+                } else {
+                    $results.Add([PSCustomObject]@{ Name = $label; Status = 'Failure'; ResponseTime = 'Timeout'; Info = "Gateway $gwIp did not respond ($($r.LastErr))." })
+                }
+            }
+        }
+
+        if ($testType -eq 'Full' -or $testType -eq 'Internet') {
+            $label = if ($testType -eq 'Full') { '3. External Internet Connectivity' } else { 'Internet Connectivity Test' }
+            $r = Run-PingBurst $extTarget 2 1400; $used = $extTarget
+            if ($r.Recv -eq 0 -and $extTarget -eq '1.1.1.1') {
+                $r2 = Run-PingBurst '8.8.8.8' 2 1400
+                if ($r2.Recv -gt 0) { $r = $r2; $used = '8.8.8.8' }
+            }
+            if ($r.Recv -gt 0) {
+                $st = if ($r.Avg -gt 150) { 'Warning' } else { 'Healthy' }
+                $results.Add([PSCustomObject]@{ Name = $label; Status = $st; ResponseTime = "$($r.Avg) ms"; Info = "Reached external host $used directly (bypassing DNS)." })
+            } else {
+                $results.Add([PSCustomObject]@{ Name = $label; Status = 'Failure'; ResponseTime = 'Failed'; Info = "Could not reach external target $used ($($r.LastErr)). ISP/Modem WAN may be down." })
+            }
+        }
+
+        if ($testType -eq 'Full' -or $testType -eq 'Dns' -or $testType -eq 'Internet') {
+            $label = if ($testType -eq 'Full') { '4. DNS Resolution' } else { 'DNS Resolution Test' }
+            $d = Run-DnsCheck $dnsHost
+            if ($d.Ok) {
+                $st = if ($d.Ms -gt 200) { 'Warning' } else { 'Healthy' }
+                $results.Add([PSCustomObject]@{ Name = $label; Status = $st; ResponseTime = "$($d.Ms) ms"; Info = "Resolved $dnsHost -> $($d.Ips) (live bypass-cache Win32 query)." })
+            } else {
+                $results.Add([PSCustomObject]@{ Name = $label; Status = 'Failure'; ResponseTime = "$($d.Ms) ms"; Info = "Failed to resolve $dnsHost (Win32 DNS error $($d.Code))." })
+            }
+        }
+
+        if ($testType -eq 'Full' -or $testType -eq 'Latency') {
+            $label = if ($testType -eq 'Full') { '5. Latency & Jitter Measurement' } else { 'External Latency Test (4 Packets)' }
+            $r = Run-PingBurst $extTarget 4 1400
+            if ($r.Recv -gt 0) {
+                $st = if ($r.Avg -ge 150 -or $r.Jitter -ge 35) { 'Warning' } else { 'Healthy' }
+                $results.Add([PSCustomObject]@{ Name = $label; Status = $st; ResponseTime = "$($r.Avg) ms"; Info = "Target: $extTarget | Min: $($r.Min) ms | Avg: $($r.Avg) ms | Max: $($r.Max) ms | Jitter: $($r.Jitter) ms" })
+            } else {
+                $results.Add([PSCustomObject]@{ Name = $label; Status = 'Failure'; ResponseTime = 'Timeout'; Info = "No replies received from $extTarget ($($r.LastErr))." })
+            }
+        }
+
+        if ($testType -eq 'Full' -or $testType -eq 'PacketLoss') {
+            $label = if ($testType -eq 'Full') { '6. Packet Loss Measurement' } else { 'Packet Loss Test (10 Packets)' }
+            $r = Run-PingBurst $extTarget $(if ($testType -eq 'PacketLoss') { 10 } else { 8 }) 1200
+            $st = if ($r.LossPct -eq 0) { 'Healthy' } elseif ($r.LossPct -lt 10) { 'Warning' } else { 'Failure' }
+            $results.Add([PSCustomObject]@{ Name = $label; Status = $st; ResponseTime = "$($r.LossPct)% loss"; Info = "Target: $extTarget | Sent: $($r.Sent) | Received: $($r.Recv) | Lost: $($r.Lost)" })
+        }
+
+        if ($testType -eq 'DnsBenchmark') {
+            # Benchmark System DNS + 4 major public resolvers (real live queries)
+            $sysDns = Run-DnsCheck $dnsHost
+            $results.Add([PSCustomObject]@{
+                Name         = 'System Configured DNS'
+                Status       = if ($sysDns.Ok -and $sysDns.Ms -lt 120) { 'Healthy' } elseif ($sysDns.Ok) { 'Warning' } else { 'Failure' }
+                ResponseTime = if ($sysDns.Ok) { "$($sysDns.Ms) ms" } else { 'Failed' }
+                Info         = if ($sysDns.Ok) { "Resolved $dnsHost -> $($sysDns.Ips)" } else { "System DNS failed (error $($sysDns.Code))" }
+            })
+            $resolvers = @(
+                @{ Name = 'Cloudflare DNS (1.1.1.1)'; Ip = '1.1.1.1' },
+                @{ Name = 'Google Public DNS (8.8.8.8)'; Ip = '8.8.8.8' },
+                @{ Name = 'Quad9 DNS (9.9.9.9)'; Ip = '9.9.9.9' },
+                @{ Name = 'OpenDNS (208.67.222.222)'; Ip = '208.67.222.222' }
+            )
+            foreach ($rv in $resolvers) {
+                $pr = Run-PingBurst $rv.Ip 3 1200
+                if ($pr.Recv -gt 0) {
+                    $st = if ($pr.Avg -lt 60) { 'Healthy' } elseif ($pr.Avg -lt 150) { 'Warning' } else { 'Failure' }
+                    $results.Add([PSCustomObject]@{ Name = $rv.Name; Status = $st; ResponseTime = "$($pr.Avg) ms"; Info = "Min/Avg/Max: $($pr.Min)/$($pr.Avg)/$($pr.Max) ms | Loss: $($pr.LossPct)%" })
+                } else {
+                    $results.Add([PSCustomObject]@{ Name = $rv.Name; Status = 'Failure'; ResponseTime = 'Timeout'; Info = "No reply from $($rv.Ip) ($($pr.LastErr))." })
+                }
+            }
+        }
+
+        if ($testType -eq 'Traceroute') {
+            $p = [System.Net.NetworkInformation.Ping]::new()
+            $buf = [System.Text.Encoding]::ASCII.GetBytes('NetSpeedTrace1234567890123456789')
+            try {
+                for ($ttl = 1; $ttl -le 18; $ttl++) {
+                    $opts = New-Object System.Net.NetworkInformation.PingOptions($ttl, $true)
+                    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+                    $rep = $null
+                    try { $rep = $p.Send($customTarget, 1200, $buf, $opts) } catch { }
+                    $sw.Stop()
+                    if ($rep -and ($rep.Status -eq [System.Net.NetworkInformation.IPStatus]::Success -or $rep.Status -eq [System.Net.NetworkInformation.IPStatus]::TtlExpired)) {
+                        $addr = if ($rep.Address) { $rep.Address.ToString() } else { '*' }
+                        $rtt  = [int]$sw.ElapsedMilliseconds
+                        $isFinal = ($rep.Status -eq [System.Net.NetworkInformation.IPStatus]::Success)
+                        $results.Add([PSCustomObject]@{
+                            Name         = "Hop $ttl" + $(if ($isFinal) { ' (Destination)' } else { '' })
+                            Status       = if ($isFinal) { 'Healthy' } elseif ($rtt -gt 150) { 'Warning' } else { 'Healthy' }
+                            ResponseTime = "$rtt ms"
+                            Info         = "Node: $addr"
+                        })
+                        if ($isFinal) { break }
+                    } else {
+                        $results.Add([PSCustomObject]@{ Name = "Hop $ttl"; Status = 'Disabled'; ResponseTime = '* ms'; Info = 'Request timed out.' })
+                    }
+                }
+            } finally { $p.Dispose() }
+        }
+
+        return @($results)
+    }).AddArgument($TestType).AddArgument($hasAdapter).AddArgument($adapterName).AddArgument($gwIp).AddArgument($extTarget).AddArgument($dnsHost).AddArgument($CustomTarget)
+
+    $script:uDiagPs    = $ps
+    $script:uDiagAsync = $ps.BeginInvoke()
+
+    $t = New-Object System.Windows.Threading.DispatcherTimer
+    $t.Interval = [TimeSpan]::FromMilliseconds(150)
+    $script:uDiagTimer = $t
+    $t.Add_Tick({
+        $ctx = $script:dashCtx
+        if ($script:uDiagAsync -and $script:uDiagAsync.IsCompleted) {
+            if ($script:uDiagTimer) { $script:uDiagTimer.Stop(); $script:uDiagTimer = $null }
+            try {
+                $res = @($script:uDiagPs.EndInvoke($script:uDiagAsync))
+                $script:uDiagResults = $res
+                if ($ctx -and $ctx.Win -and $ctx.Win.IsLoaded) {
+                    $ctx.DiagProgress.IsIndeterminate = $false
+                    $ctx.DiagProgress.Visibility = [System.Windows.Visibility]::Collapsed
+                    $ctx.BtnDiagCancel.IsEnabled = $false
+                    $ctx.DiagResultsPanel.Children.Clear()
+
+                    $isDark = ($script:Config.DashboardTheme -ne 'Light')
+                    $cardBg = $brushConverter.ConvertFromString($(if ($isDark) { '#252525' } else { '#FFFFFF' }))
+                    $cardBd = $brushConverter.ConvertFromString($(if ($isDark) { '#22FFFFFF' } else { '#1E000000' }))
+                    $fgMain = $brushConverter.ConvertFromString($(if ($isDark) { '#FFFFFF' } else { '#1A1A1A' }))
+                    $fgSub  = $brushConverter.ConvertFromString($(if ($isDark) { '#B2C4D4' } else { '#475569' }))
+
+                    $fails = 0; $warns = 0
+                    foreach ($item in $res) {
+                        if ($null -eq $item) { continue }
+                        if ($item.Status -eq 'Failure') { $fails++ } elseif ($item.Status -eq 'Warning') { $warns++ }
+                        $sc = switch ($item.Status) { 'Healthy' { '#38E1B0' } 'Warning' { '#FFA447' } 'Failure' { '#FF4D4D' } default { '#808080' } }
+                        $sb = $brushConverter.ConvertFromString($sc)
+
+                        $card = New-Object System.Windows.Controls.Border
+                        $card.Background = $cardBg; $card.BorderBrush = $cardBd; $card.BorderThickness = New-Object System.Windows.Thickness(1)
+                        $card.CornerRadius = New-Object System.Windows.CornerRadius(6); $card.Padding = New-Object System.Windows.Thickness(12, 8, 12, 8); $card.Margin = New-Object System.Windows.Thickness(0, 3, 0, 3)
+
+                        $sp = New-Object System.Windows.Controls.StackPanel
+                        $g  = New-Object System.Windows.Controls.Grid
+                        $g.ColumnDefinitions.Add((New-Object System.Windows.Controls.ColumnDefinition))
+                        $c2 = New-Object System.Windows.Controls.ColumnDefinition; $c2.Width = [System.Windows.GridLength]::Auto
+                        $g.ColumnDefinitions.Add($c2)
+
+                        $lp = New-Object System.Windows.Controls.StackPanel; $lp.Orientation = [System.Windows.Controls.Orientation]::Horizontal
+                        $dt = New-Object System.Windows.Shapes.Ellipse; $dt.Width = 7; $dt.Height = 7; $dt.Fill = $sb; $dt.Margin = New-Object System.Windows.Thickness(0,1,7,0); $dt.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+                        $tn = New-Object System.Windows.Controls.TextBlock; $tn.Text = $item.Name; $tn.FontSize = 12; $tn.FontWeight = [System.Windows.FontWeights]::SemiBold; $tn.Foreground = $fgMain
+                        $lp.Children.Add($dt) | Out-Null; $lp.Children.Add($tn) | Out-Null
+                        [System.Windows.Controls.Grid]::SetColumn($lp, 0); $g.Children.Add($lp) | Out-Null
+
+                        $ts = New-Object System.Windows.Controls.TextBlock; $ts.Text = "$($item.Status)  |  $($item.ResponseTime)"; $ts.FontSize = 11; $ts.FontWeight = [System.Windows.FontWeights]::SemiBold; $ts.Foreground = $sb
+                        [System.Windows.Controls.Grid]::SetColumn($ts, 1); $g.Children.Add($ts) | Out-Null
+                        $sp.Children.Add($g) | Out-Null
+
+                        if ($item.Info) {
+                            $ti = New-Object System.Windows.Controls.TextBlock; $ti.Text = $item.Info; $ti.FontSize = 10.5; $ti.Foreground = $fgSub; $ti.TextWrapping = [System.Windows.TextWrapping]::Wrap; $ti.Margin = New-Object System.Windows.Thickness(14, 4, 0, 0)
+                            $sp.Children.Add($ti) | Out-Null
+                        }
+                        $card.Child = $sp
+                        $ctx.DiagResultsPanel.Children.Add($card) | Out-Null
+                    }
+
+                    $sum = if ($fails -gt 0) { "$fails issue(s) found" } elseif ($warns -gt 0) { "$warns warning(s)" } else { 'All checks passed' }
+                    $ctx.DiagStatusLbl.Text = "$($ctx.DiagActiveTitle) completed at $([DateTime]::Now.ToString('HH:mm:ss')) - $sum"
+                    Add-NetworkEvent $(if ($fails -gt 0) { 'Error' } elseif ($warns -gt 0) { 'Warning' } else { 'Info' }) 'Diagnostics' "$($ctx.DiagActiveTitle): $sum"
+                }
+            } catch {
+                if ($ctx -and $ctx.DiagStatusLbl) { $ctx.DiagStatusLbl.Text = 'Diagnostic cancelled.' }
+            } finally {
+                if ($script:uDiagPs) { $script:uDiagPs.Dispose(); $script:uDiagPs = $null; $script:uDiagAsync = $null }
+            }
+        }
+    })
+    $t.Start()
+}
+
+function Apply-UnifiedTheme([string]$themeName) {
+    $ctx = $script:dashCtx
+    if (-not $ctx -or -not $ctx.Win) { return }
+    $isDark = ($themeName -ne 'Light')
+    $res = $ctx.Win.Resources
+    if ($isDark) {
+        $res['BgRoot']      = $brushConverter.ConvertFromString('#181818')
+        $res['BgSidebar']   = $brushConverter.ConvertFromString('#141414')
+        $res['BgCard']      = $brushConverter.ConvertFromString('#222222')
+        $res['BgCardAlt']   = $brushConverter.ConvertFromString('#1C1C1C')
+        $res['BgInput']     = $brushConverter.ConvertFromString('#141414')
+        $res['BdSubtle']    = $brushConverter.ConvertFromString('#24FFFFFF')
+        $res['FgPrimary']   = $brushConverter.ConvertFromString('#F3F3F3')
+        $res['FgSecondary'] = $brushConverter.ConvertFromString('#A6B7C9')
+        $res['FgMuted']     = $brushConverter.ConvertFromString('#76889B')
+        $res['NavHover']    = $brushConverter.ConvertFromString('#1AFFFFFF')
+        $res['NavActive']   = $brushConverter.ConvertFromString('#2660CDFF')
+        $ctx.BtnThemeToggle.Content = 'Light Mode'
+    } else {
+        $res['BgRoot']      = $brushConverter.ConvertFromString('#F3F4F6')
+        $res['BgSidebar']   = $brushConverter.ConvertFromString('#EAECEF')
+        $res['BgCard']      = $brushConverter.ConvertFromString('#FFFFFF')
+        $res['BgCardAlt']   = $brushConverter.ConvertFromString('#F8FAFC')
+        $res['BgInput']     = $brushConverter.ConvertFromString('#FFFFFF')
+        $res['BdSubtle']    = $brushConverter.ConvertFromString('#1E000000')
+        $res['FgPrimary']   = $brushConverter.ConvertFromString('#1A1A1A')
+        $res['FgSecondary'] = $brushConverter.ConvertFromString('#475569')
+        $res['FgMuted']     = $brushConverter.ConvertFromString('#64748B')
+        $res['NavHover']    = $brushConverter.ConvertFromString('#12000000')
+        $res['NavActive']   = $brushConverter.ConvertFromString('#220078D4')
+        $ctx.BtnThemeToggle.Content = 'Dark Mode'
+    }
+}
+
+function Show-UnifiedDashboardWindow {
+    param(
+        [string]$Page = '',
+        [string]$DiagTest = '',
+        [string]$DiagTarget = ''
+    )
+
+    $validPages = @('Overview','Diagnostics','Traffic','Connections','Adapters','Events','Alerts','Settings','About')
+    $targetPage = if ($Page -in $validPages) { $Page } elseif ($script:Config.LastDashboardPage -in $validPages) { $script:Config.LastDashboardPage } else { 'Overview' }
+
+    # Single-instance window management: focus existing window and navigate in-place
+    if ($script:dashWindow -and $script:dashWindow.IsLoaded -and $script:dashCtx) {
+        try {
+            if ($script:dashWindow.WindowState -eq [System.Windows.WindowState]::Minimized) {
+                $script:dashWindow.WindowState = [System.Windows.WindowState]::Normal
+            }
+            $script:dashWindow.Activate() | Out-Null
+            $script:dashCtx.ActivePage = $targetPage
+            $script:Config.LastDashboardPage = $targetPage
+            Save-Config
+            if ($script:dashSwitchPageAct) { & $script:dashSwitchPageAct $targetPage }
+            if ($DiagTest) { Start-UnifiedDiagnostics -TestType $DiagTest -CustomTarget $DiagTarget }
+            return
+        } catch {
+            $script:dashWindow = $null
+            $script:dashCtx    = $null
+        }
+    }
+
+    $unifiedXaml = @"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="NetSpeedTaskbar"
+        Width="980" Height="660"
+        MinWidth="820" MinHeight="540"
+        WindowStartupLocation="CenterScreen"
+        Background="{DynamicResource BgRoot}"
+        Foreground="{DynamicResource FgPrimary}"
+        FontFamily="Segoe UI Variable Text, Segoe UI"
+        SnapsToDevicePixels="True">
+    <Window.Resources>
+        <SolidColorBrush x:Key="BgRoot"      Color="#181818"/>
+        <SolidColorBrush x:Key="BgSidebar"   Color="#141414"/>
+        <SolidColorBrush x:Key="BgCard"      Color="#222222"/>
+        <SolidColorBrush x:Key="BgCardAlt"   Color="#1C1C1C"/>
+        <SolidColorBrush x:Key="BgInput"     Color="#141414"/>
+        <SolidColorBrush x:Key="BdSubtle"    Color="#24FFFFFF"/>
+        <SolidColorBrush x:Key="FgPrimary"   Color="#F3F3F3"/>
+        <SolidColorBrush x:Key="FgSecondary" Color="#A6B7C9"/>
+        <SolidColorBrush x:Key="FgMuted"     Color="#76889B"/>
+        <SolidColorBrush x:Key="NavHover"    Color="#1AFFFFFF"/>
+        <SolidColorBrush x:Key="NavActive"   Color="#2660CDFF"/>
+
+        <Style x:Key="NavBtn" TargetType="Button">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{DynamicResource FgSecondary}"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="HorizontalContentAlignment" Value="Left"/>
+            <Setter Property="Padding" Value="12,8"/>
+            <Setter Property="Margin" Value="8,2"/>
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border Name="Bd" Background="{TemplateBinding Background}" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource NavHover}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="FluentBtn" TargetType="Button">
+            <Setter Property="Background" Value="{DynamicResource BgCard}"/>
+            <Setter Property="Foreground" Value="{DynamicResource FgPrimary}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource BdSubtle}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="11,5"/>
+            <Setter Property="FontSize" Value="11.5"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource NavHover}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="AccentBtn" TargetType="Button" BasedOn="{StaticResource FluentBtn}">
+            <Setter Property="Background" Value="#2563EB"/>
+            <Setter Property="Foreground" Value="#FFFFFF"/>
+            <Setter Property="BorderBrush" Value="#60CDFF"/>
+        </Style>
+
+        <Style x:Key="CardBorder" TargetType="Border">
+            <Setter Property="Background" Value="{DynamicResource BgCard}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource BdSubtle}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="8"/>
+            <Setter Property="Padding" Value="13,10"/>
+        </Style>
+
+        <Style x:Key="InputBox" TargetType="TextBox">
+            <Setter Property="Background" Value="{DynamicResource BgInput}"/>
+            <Setter Property="Foreground" Value="{DynamicResource FgPrimary}"/>
+            <Setter Property="CaretBrush" Value="{DynamicResource FgPrimary}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource BdSubtle}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="7,4"/>
+            <Setter Property="FontSize" Value="12"/>
+        </Style>
+    </Window.Resources>
+
+    <Grid>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="206"/>
+            <ColumnDefinition Width="*"/>
+        </Grid.ColumnDefinitions>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="28"/>
+        </Grid.RowDefinitions>
+
+        <!-- PERSISTENT LEFT NAVIGATION SIDEBAR -->
+        <Border Grid.Column="0" Grid.Row="0" Background="{DynamicResource BgSidebar}" BorderBrush="{DynamicResource BdSubtle}" BorderThickness="0,0,1,0">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+
+                <StackPanel Grid.Row="0" Margin="16,16,14,12">
+                    <TextBlock Text="NetSpeedTaskbar" FontSize="15.5" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}"/>
+                    <TextBlock Text="Network Monitor &amp; Diagnostics" FontSize="10" Foreground="{DynamicResource FgMuted}" Margin="0,2,0,0"/>
+                </StackPanel>
+
+                <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                    <StackPanel>
+                        <Button Name="NavOverview"     Content="Overview"          Style="{StaticResource NavBtn}"/>
+                        <Button Name="NavDiagnostics"  Content="Diagnostics"       Style="{StaticResource NavBtn}"/>
+                        <Button Name="NavTraffic"      Content="Traffic Analytics" Style="{StaticResource NavBtn}"/>
+                        <Button Name="NavConnections"  Content="Connections"       Style="{StaticResource NavBtn}"/>
+                        <Button Name="NavAdapters"     Content="Wi-Fi &amp; Adapters" Style="{StaticResource NavBtn}"/>
+                        <Button Name="NavEvents"       Content="Event History"     Style="{StaticResource NavBtn}"/>
+                        <Rectangle Height="1" Fill="{DynamicResource BdSubtle}" Margin="14,6"/>
+                        <Button Name="NavAlerts"       Content="Alerts"            Style="{StaticResource NavBtn}"/>
+                        <Button Name="NavSettings"     Content="Settings"          Style="{StaticResource NavBtn}"/>
+                        <Button Name="NavAbout"        Content="About"             Style="{StaticResource NavBtn}"/>
+                    </StackPanel>
+                </ScrollViewer>
+
+                <Border Grid.Row="2" Margin="10,8,10,10" Background="{DynamicResource BgCard}" BorderBrush="{DynamicResource BdSubtle}" BorderThickness="1" CornerRadius="6" Padding="10,7">
+                    <StackPanel>
+                        <TextBlock Name="SideAdapterLbl" Text="Checking adapter..." FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}" TextTrimming="CharacterEllipsis"/>
+                        <TextBlock Name="SideSpeedLbl"   Text="0.0 KB/s / 0.0 KB/s" FontSize="10" Foreground="{DynamicResource FgSecondary}" Typography.NumeralAlignment="Tabular" Margin="0,2,0,0"/>
+                    </StackPanel>
+                </Border>
+            </Grid>
+        </Border>
+
+        <!-- MAIN CONTENT AREA (HEADER + DYNAMIC PAGE HOST) -->
+        <Grid Grid.Column="1" Grid.Row="0">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
+
+            <!-- CONSISTENT TOP HEADER -->
+            <Border Grid.Row="0" Background="{DynamicResource BgRoot}" BorderBrush="{DynamicResource BdSubtle}" BorderThickness="0,0,0,1" Padding="20,13">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0">
+                        <TextBlock Name="HdrPageTitle"    Text="Overview" FontSize="18" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}"/>
+                        <TextBlock Name="HdrPageSubtitle" Text="Live network throughput, latency, and bandwidth summary" FontSize="11" Foreground="{DynamicResource FgMuted}" Margin="0,1,0,0"/>
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Border Name="HdrStatusPill" Background="#2638E1B0" BorderBrush="#8038E1B0" BorderThickness="1" CornerRadius="10" Padding="10,3" Margin="0,0,10,0">
+                            <TextBlock Name="HdrStatusText" Text="Healthy" FontSize="11" FontWeight="SemiBold" Foreground="#38E1B0"/>
+                        </Border>
+                        <Button Name="BtnThemeToggle" Content="Light Mode" Style="{StaticResource FluentBtn}"/>
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- DYNAMIC CONTENT PAGES -->
+            <Grid Grid.Row="1" Margin="18,14">
+
+                <!-- 1. OVERVIEW PAGE -->
+                <ScrollViewer Name="PageOverview" VerticalScrollBarVisibility="Auto" Visibility="Visible">
+                    <StackPanel>
+                        <Grid Margin="0,0,0,12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Border Grid.Column="0" Style="{StaticResource CardBorder}" Margin="0,0,8,0">
+                                <StackPanel>
+                                    <TextBlock Text="DOWNLOAD" FontSize="9.5" Foreground="{DynamicResource FgMuted}" FontWeight="SemiBold"/>
+                                    <TextBlock Name="OvDown" Text="0.0 KB/s" FontSize="18" FontWeight="SemiBold" Foreground="#38E1B0" Typography.NumeralAlignment="Tabular" Margin="0,3,0,0"/>
+                                    <TextBlock Name="OvToday" Text="Today: 0 B" FontSize="10" Foreground="{DynamicResource FgSecondary}" Margin="0,2,0,0"/>
+                                </StackPanel>
+                            </Border>
+                            <Border Grid.Column="1" Style="{StaticResource CardBorder}" Margin="0,0,8,0">
+                                <StackPanel>
+                                    <TextBlock Text="UPLOAD" FontSize="9.5" Foreground="{DynamicResource FgMuted}" FontWeight="SemiBold"/>
+                                    <TextBlock Name="OvUp" Text="0.0 KB/s" FontSize="18" FontWeight="SemiBold" Foreground="#FFA447" Typography.NumeralAlignment="Tabular" Margin="0,3,0,0"/>
+                                    <TextBlock Name="OvMonth" Text="Month: 0 B" FontSize="10" Foreground="{DynamicResource FgSecondary}" Margin="0,2,0,0"/>
+                                </StackPanel>
+                            </Border>
+                            <Border Grid.Column="2" Style="{StaticResource CardBorder}" Margin="0,0,8,0">
+                                <StackPanel>
+                                    <TextBlock Text="LATENCY &amp; LOSS" FontSize="9.5" Foreground="{DynamicResource FgMuted}" FontWeight="SemiBold"/>
+                                    <TextBlock Name="OvPing" Text="-- ms" FontSize="18" FontWeight="SemiBold" Foreground="#60CDFF" Typography.NumeralAlignment="Tabular" Margin="0,3,0,0"/>
+                                    <TextBlock Name="OvLoss" Text="Loss: 0%  |  Jitter: --" FontSize="10" Foreground="{DynamicResource FgSecondary}" Margin="0,2,0,0"/>
+                                </StackPanel>
+                            </Border>
+                            <Border Grid.Column="3" Style="{StaticResource CardBorder}">
+                                <StackPanel>
+                                    <TextBlock Text="QUALITY SCORE" FontSize="9.5" Foreground="{DynamicResource FgMuted}" FontWeight="SemiBold"/>
+                                    <TextBlock Name="OvQuality" Text="--/100" FontSize="18" FontWeight="SemiBold" Foreground="#38E1B0" Typography.NumeralAlignment="Tabular" Margin="0,3,0,0"/>
+                                    <TextBlock Name="OvAdapter" Text="Adapter: --" FontSize="10" Foreground="{DynamicResource FgSecondary}" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+
+                        <Border Style="{StaticResource CardBorder}" Margin="0,0,0,12">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,6">
+                                    <TextBlock Text="Real-Time Bandwidth" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}"/>
+                                    <TextBlock Name="OvGraphScale" Text="Scale: 0 - 10 KB/s" FontSize="10.5" Foreground="{DynamicResource FgMuted}" HorizontalAlignment="Right"/>
+                                </Grid>
+                                <Border Background="{DynamicResource BgCardAlt}" BorderBrush="{DynamicResource BdSubtle}" BorderThickness="1" CornerRadius="6" Height="165" Padding="4">
+                                    <Canvas Name="OvBwCanvas" ClipToBounds="True">
+                                        <Polygon  Name="OvBwDownArea" Fill="#2238E1B0"/>
+                                        <Polygon  Name="OvBwUpArea"   Fill="#22FFA447"/>
+                                        <Polyline Name="OvBwDownLine" Stroke="#38E1B0" StrokeThickness="2"/>
+                                        <Polyline Name="OvBwUpLine"   Stroke="#FFA447" StrokeThickness="2"/>
+                                    </Canvas>
+                                </Border>
+                            </StackPanel>
+                        </Border>
+
+                        <Border Style="{StaticResource CardBorder}">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,6">
+                                    <TextBlock Text="Top Bandwidth-Consuming Applications" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}"/>
+                                    <Button Name="BtnOvGoTraffic" Content="View Full Traffic Analytics" Style="{StaticResource FluentBtn}" HorizontalAlignment="Right" Padding="8,3" FontSize="10.5"/>
+                                </Grid>
+                                <StackPanel Name="OvTopAppsPanel"/>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+
+                <!-- 2. DIAGNOSTICS PAGE -->
+                <Grid Name="PageDiagnostics" Visibility="Collapsed">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+
+                    <Border Grid.Row="0" Style="{StaticResource CardBorder}" Margin="0,0,0,10">
+                        <StackPanel>
+                            <WrapPanel Margin="0,0,0,8">
+                                <Button Name="BtnDiagFull"     Content="Run Full Diagnostic Report" Style="{StaticResource AccentBtn}" Margin="0,0,6,6"/>
+                                <Button Name="BtnDiagInternet" Content="Internet Test"              Style="{StaticResource FluentBtn}" Margin="0,0,6,6"/>
+                                <Button Name="BtnDiagGateway"  Content="Gateway Ping"               Style="{StaticResource FluentBtn}" Margin="0,0,6,6"/>
+                                <Button Name="BtnDiagLatency"  Content="External Latency"           Style="{StaticResource FluentBtn}" Margin="0,0,6,6"/>
+                                <Button Name="BtnDiagLoss"     Content="Packet Loss"                Style="{StaticResource FluentBtn}" Margin="0,0,6,6"/>
+                                <Button Name="BtnDiagDns"      Content="DNS Resolution"             Style="{StaticResource FluentBtn}" Margin="0,0,6,6"/>
+                                <Button Name="BtnDiagDnsBench" Content="DNS Benchmark"              Style="{StaticResource FluentBtn}" Margin="0,0,6,6"/>
+                            </WrapPanel>
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="Traceroute target:" FontSize="11.5" Foreground="{DynamicResource FgSecondary}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                <TextBox Name="TxtTraceTarget" Style="{StaticResource InputBox}" Text="1.1.1.1" Width="160" Margin="0,0,6,0"/>
+                                <Button Name="BtnDiagTrace"  Content="Run Traceroute" Style="{StaticResource FluentBtn}" Margin="0,0,8,0"/>
+                                <Button Name="BtnDiagCancel" Content="Cancel"         Style="{StaticResource FluentBtn}" IsEnabled="False" Margin="0,0,6,0"/>
+                                <Button Name="BtnDiagCopy"   Content="Copy Report"    Style="{StaticResource FluentBtn}"/>
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <TextBlock Name="DiagStatusLbl" Grid.Row="1" Text="Select a diagnostic test above to run asynchronously." FontSize="11" Foreground="{DynamicResource FgSecondary}" Margin="2,0,0,6"/>
+                    <ProgressBar Name="DiagProgress" Grid.Row="2" Height="4" Background="{DynamicResource BdSubtle}" Foreground="#38E1B0" BorderThickness="0" Margin="0,0,0,8" Visibility="Collapsed"/>
+
+                    <Border Grid.Row="3" Style="{StaticResource CardBorder}" Padding="8">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto">
+                            <StackPanel Name="DiagResultsPanel"/>
+                        </ScrollViewer>
+                    </Border>
+                </Grid>
+
+                <!-- 3. TRAFFIC ANALYTICS PAGE -->
+                <Grid Name="PageTraffic" Visibility="Collapsed">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+
+                    <Grid Grid.Row="0" Margin="0,0,0,10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Border Grid.Column="0" Style="{StaticResource CardBorder}" Margin="0,0,8,0">
+                            <StackPanel>
+                                <TextBlock Text="TODAY'S USAGE" FontSize="9.5" Foreground="{DynamicResource FgMuted}" FontWeight="SemiBold"/>
+                                <TextBlock Name="TrTodayVal" Text="0 B" FontSize="16" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}" Typography.NumeralAlignment="Tabular" Margin="0,2,0,0"/>
+                                <TextBlock Name="TrTodaySub" Text="Down: 0 B | Up: 0 B" FontSize="10" Foreground="{DynamicResource FgSecondary}"/>
+                            </StackPanel>
+                        </Border>
+                        <Border Grid.Column="1" Style="{StaticResource CardBorder}" Margin="0,0,8,0">
+                            <StackPanel>
+                                <TextBlock Text="MONTHLY USAGE" FontSize="9.5" Foreground="{DynamicResource FgMuted}" FontWeight="SemiBold"/>
+                                <TextBlock Name="TrMonthVal" Text="0 B" FontSize="16" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}" Typography.NumeralAlignment="Tabular" Margin="0,2,0,0"/>
+                                <TextBlock Name="TrMonthSub" Text="Down: 0 B | Up: 0 B" FontSize="10" Foreground="{DynamicResource FgSecondary}"/>
+                            </StackPanel>
+                        </Border>
+                        <Border Grid.Column="2" Style="{StaticResource CardBorder}">
+                            <StackPanel>
+                                <TextBlock Text="DATA CAP PROGRESS" FontSize="9.5" Foreground="{DynamicResource FgMuted}" FontWeight="SemiBold"/>
+                                <TextBlock Name="TrCapVal" Text="Unlimited" FontSize="16" FontWeight="SemiBold" Foreground="#38E1B0" Typography.NumeralAlignment="Tabular" Margin="0,2,0,0"/>
+                                <ProgressBar Name="TrCapBar" Height="5" Maximum="100" Value="0" Background="{DynamicResource BdSubtle}" Foreground="#38E1B0" BorderThickness="0" Margin="0,4,0,0"/>
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+
+                    <Border Grid.Row="1" Style="{StaticResource CardBorder}" Margin="0,0,0,10">
+                        <Grid>
+                            <StackPanel Orientation="Horizontal">
+                                <Button Name="BtnTrMonth" Content="This Month"      Style="{StaticResource AccentBtn}" Margin="0,0,6,0"/>
+                                <Button Name="BtnTrToday" Content="Today"           Style="{StaticResource FluentBtn}" Margin="0,0,6,0"/>
+                                <Button Name="BtnTrDays"  Content="Daily History"   Style="{StaticResource FluentBtn}" Margin="0,0,12,0"/>
+                                <TextBox Name="TxtTrSearch" Style="{StaticResource InputBox}" Width="170" ToolTip="Filter applications"/>
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                <Button Name="BtnTrExport" Content="Export CSV" Style="{StaticResource FluentBtn}" Margin="0,0,6,0"/>
+                                <Button Name="BtnTrReset"  Content="Reset Period" Style="{StaticResource FluentBtn}"/>
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+
+                    <Border Grid.Row="2" Style="{StaticResource CardBorder}" Padding="8">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto">
+                            <StackPanel Name="TrListPanel"/>
+                        </ScrollViewer>
+                    </Border>
+                </Grid>
+
+                <!-- 4. CONNECTIONS PAGE -->
+                <Grid Name="PageConnections" Visibility="Collapsed">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+                    <Border Grid.Row="0" Style="{StaticResource CardBorder}" Margin="0,0,0,10">
+                        <Grid>
+                            <StackPanel Orientation="Horizontal">
+                                <Button Name="BtnConnEstab" Content="Established" Style="{StaticResource AccentBtn}" Margin="0,0,6,0"/>
+                                <Button Name="BtnConnAll"   Content="All States"  Style="{StaticResource FluentBtn}" Margin="0,0,12,0"/>
+                                <TextBox Name="TxtConnSearch" Style="{StaticResource InputBox}" Width="200" ToolTip="Filter by process, IP, or port"/>
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                <TextBlock Name="ConnCountLbl" Text="0 connections" FontSize="11" Foreground="{DynamicResource FgMuted}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                <Button Name="BtnConnRefresh" Content="Refresh" Style="{StaticResource FluentBtn}"/>
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+                    <Border Grid.Row="1" Style="{StaticResource CardBorder}" Padding="8">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto">
+                            <StackPanel Name="ConnListPanel"/>
+                        </ScrollViewer>
+                    </Border>
+                </Grid>
+
+                <!-- 5. WI-FI & ADAPTERS PAGE -->
+                <ScrollViewer Name="PageAdapters" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+                    <StackPanel>
+                        <Border Style="{StaticResource CardBorder}" Margin="0,0,0,12">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,8">
+                                    <TextBlock Text="Active Connection &amp; Wi-Fi Details" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}"/>
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                        <Button Name="BtnAdpFlushDns"  Content="Flush DNS"       Style="{StaticResource FluentBtn}" Margin="0,0,6,0"/>
+                                        <Button Name="BtnAdpPubIp"     Content="Fetch Public IP" Style="{StaticResource FluentBtn}"/>
+                                    </StackPanel>
+                                </Grid>
+                                <StackPanel Name="AdpActivePanel"/>
+                            </StackPanel>
+                        </Border>
+                        <Border Style="{StaticResource CardBorder}">
+                            <StackPanel>
+                                <TextBlock Text="Available Network Adapters" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}" Margin="0,0,0,8"/>
+                                <StackPanel Name="AdpListPanel"/>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+
+                <!-- 6. EVENT HISTORY PAGE -->
+                <Grid Name="PageEvents" Visibility="Collapsed">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+                    <Border Grid.Row="0" Style="{StaticResource CardBorder}" Margin="0,0,0,10">
+                        <Grid>
+                            <StackPanel Orientation="Horizontal">
+                                <Button Name="BtnEvAll"  Content="All"      Style="{StaticResource AccentBtn}" Margin="0,0,6,0"/>
+                                <Button Name="BtnEvErr"  Content="Errors"   Style="{StaticResource FluentBtn}" Margin="0,0,6,0"/>
+                                <Button Name="BtnEvWarn" Content="Warnings" Style="{StaticResource FluentBtn}" Margin="0,0,6,0"/>
+                                <Button Name="BtnEvInfo" Content="Info"     Style="{StaticResource FluentBtn}"/>
+                            </StackPanel>
+                            <Button Name="BtnEvClear" Content="Clear History" Style="{StaticResource FluentBtn}" HorizontalAlignment="Right"/>
+                        </Grid>
+                    </Border>
+                    <Border Grid.Row="1" Style="{StaticResource CardBorder}" Padding="10">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto">
+                            <StackPanel Name="EvListPanel"/>
+                        </ScrollViewer>
+                    </Border>
+                </Grid>
+
+                <!-- 7. ALERTS PAGE -->
+                <ScrollViewer Name="PageAlerts" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+                    <StackPanel>
+                        <Border Style="{StaticResource CardBorder}" Margin="0,0,0,10">
+                            <StackPanel>
+                                <TextBlock Text="Threshold &amp; Outage Notification Rules" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}" Margin="0,0,0,10"/>
+                                <Grid Margin="0,4">
+                                    <CheckBox Name="AlChkPing" Content="Latency exceeds (ms):" Foreground="{DynamicResource FgPrimary}" VerticalAlignment="Center"/>
+                                    <TextBox  Name="AlTxtPing" Style="{StaticResource InputBox}" Width="80" HorizontalAlignment="Right"/>
+                                </Grid>
+                                <Grid Margin="0,4">
+                                    <CheckBox Name="AlChkLoss" Content="Packet loss exceeds (%):" Foreground="{DynamicResource FgPrimary}" VerticalAlignment="Center"/>
+                                    <TextBox  Name="AlTxtLoss" Style="{StaticResource InputBox}" Width="80" HorizontalAlignment="Right"/>
+                                </Grid>
+                                <Grid Margin="0,4">
+                                    <CheckBox Name="AlChkSpeed" Content="Download speed drops below (Mbps):" Foreground="{DynamicResource FgPrimary}" VerticalAlignment="Center"/>
+                                    <TextBox  Name="AlTxtSpeed" Style="{StaticResource InputBox}" Width="80" HorizontalAlignment="Right"/>
+                                </Grid>
+                                <CheckBox Name="AlChkSpeedAct" Content="Only alert on low speed while actively downloading (&gt; 50 KB/s)" Foreground="{DynamicResource FgSecondary}" Margin="20,2,0,6"/>
+                                <Grid Margin="0,4">
+                                    <CheckBox Name="AlChkDisc" Content="Internet disconnects for (seconds):" Foreground="{DynamicResource FgPrimary}" VerticalAlignment="Center"/>
+                                    <TextBox  Name="AlTxtDisc" Style="{StaticResource InputBox}" Width="80" HorizontalAlignment="Right"/>
+                                </Grid>
+                                <CheckBox Name="AlChkHealth" Content="Notify immediately on 3-layer Health Outage / Recovery" Foreground="{DynamicResource FgPrimary}" Margin="0,6,0,4"/>
+                                <Grid Margin="0,6,0,0">
+                                    <TextBlock Text="Cooldown between repeated alerts (seconds):" Foreground="{DynamicResource FgSecondary}" VerticalAlignment="Center"/>
+                                    <TextBox Name="AlTxtCool" Style="{StaticResource InputBox}" Width="80" HorizontalAlignment="Right"/>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+
+                        <Border Style="{StaticResource CardBorder}" Margin="0,0,0,10">
+                            <StackPanel>
+                                <TextBlock Text="Data Cap Alerts (80% Warning / 90% Red Alarm / 100% Exceeded)" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}" Margin="0,0,0,8"/>
+                                <Grid Margin="0,4">
+                                    <TextBlock Text="Data Cap Limit (e.g. 200 GB, 500 MB, or 0 to disable):" Foreground="{DynamicResource FgSecondary}" VerticalAlignment="Center"/>
+                                    <TextBox Name="AlTxtCap" Style="{StaticResource InputBox}" Width="110" HorizontalAlignment="Right"/>
+                                </Grid>
+                                <Grid Margin="0,4">
+                                    <TextBlock Text="Cap Period:" Foreground="{DynamicResource FgSecondary}" VerticalAlignment="Center"/>
+                                    <ComboBox Name="AlCmbCapPeriod" Width="110" HorizontalAlignment="Right">
+                                        <ComboBoxItem Content="Monthly"/>
+                                        <ComboBoxItem Content="Daily"/>
+                                    </ComboBox>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+
+                        <StackPanel Orientation="Horizontal">
+                            <Button Name="BtnAlSave" Content="Save Alert Settings" Style="{StaticResource AccentBtn}" Margin="0,0,8,0"/>
+                            <Button Name="BtnAlTest" Content="Send Test Notification" Style="{StaticResource FluentBtn}"/>
+                            <TextBlock Name="AlSavedLbl" Text="" FontSize="11" Foreground="#38E1B0" VerticalAlignment="Center" Margin="12,0,0,0"/>
+                        </StackPanel>
+                    </StackPanel>
+                </ScrollViewer>
+
+                <!-- 8. SETTINGS PAGE -->
+                <ScrollViewer Name="PageSettings" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+                    <StackPanel>
+                        <Border Style="{StaticResource CardBorder}" Margin="0,0,0,10">
+                            <StackPanel>
+                                <TextBlock Text="Appearance &amp; Taskbar Widget" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}" Margin="0,0,0,8"/>
+                                <Grid Margin="0,4">
+                                    <TextBlock Text="Widget Colour Theme:" Foreground="{DynamicResource FgSecondary}" VerticalAlignment="Center"/>
+                                    <ComboBox Name="SetCmbTheme" Width="190" HorizontalAlignment="Right">
+                                        <ComboBoxItem Content="Auto" Tag="Auto"/>
+                                        <ComboBoxItem Content="Fluent (Dark)" Tag="Fluent"/>
+                                        <ComboBoxItem Content="FluentLight (Light)" Tag="FluentLight"/>
+                                        <ComboBoxItem Content="Ocean (Blue &amp; Purple)" Tag="BluePurple"/>
+                                        <ComboBoxItem Content="Monochrome" Tag="White"/>
+                                        <ComboBoxItem Content="Cyber Neon" Tag="Cyber"/>
+                                    </ComboBox>
+                                </Grid>
+                                <Grid Margin="0,4">
+                                    <TextBlock Text="Layout Mode:" Foreground="{DynamicResource FgSecondary}" VerticalAlignment="Center"/>
+                                    <ComboBox Name="SetCmbLayout" Width="190" HorizontalAlignment="Right">
+                                        <ComboBoxItem Content="2 Rows (Stacked)" Tag="Stacked"/>
+                                        <ComboBoxItem Content="1 Row (Inline)" Tag="Inline"/>
+                                    </ComboBox>
+                                </Grid>
+                                <Grid Margin="0,4">
+                                    <TextBlock Text="Text Size (DPI Scaling):" Foreground="{DynamicResource FgSecondary}" VerticalAlignment="Center"/>
+                                    <ComboBox Name="SetCmbSize" Width="190" HorizontalAlignment="Right">
+                                        <ComboBoxItem Content="Compact (Small)" Tag="Small"/>
+                                        <ComboBoxItem Content="Standard (Default)" Tag="Standard"/>
+                                        <ComboBoxItem Content="Large (1440p / 4K)" Tag="Large"/>
+                                    </ComboBox>
+                                </Grid>
+                                <Grid Margin="0,4">
+                                    <TextBlock Text="Widget Opacity:" Foreground="{DynamicResource FgSecondary}" VerticalAlignment="Center"/>
+                                    <ComboBox Name="SetCmbOpacity" Width="190" HorizontalAlignment="Right">
+                                        <ComboBoxItem Content="100% (Solid)" Tag="1.0"/>
+                                        <ComboBoxItem Content="85% (Subtle Glass)" Tag="0.85"/>
+                                        <ComboBoxItem Content="70% (Translucent)" Tag="0.7"/>
+                                        <ComboBoxItem Content="50% (Minimal)" Tag="0.5"/>
+                                    </ComboBox>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+
+                        <Border Style="{StaticResource CardBorder}" Margin="0,0,0,10">
+                            <StackPanel>
+                                <TextBlock Text="Monitoring, Speed Units &amp; Ping" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}" Margin="0,0,0,8"/>
+                                <Grid Margin="0,4">
+                                    <TextBlock Text="Refresh Interval:" Foreground="{DynamicResource FgSecondary}" VerticalAlignment="Center"/>
+                                    <ComboBox Name="SetCmbRate" Width="190" HorizontalAlignment="Right">
+                                        <ComboBoxItem Content="Fast (0.5s)" Tag="500"/>
+                                        <ComboBoxItem Content="Normal (1.0s)" Tag="1000"/>
+                                        <ComboBoxItem Content="Battery Saver (2.0s)" Tag="2000"/>
+                                    </ComboBox>
+                                </Grid>
+                                <Grid Margin="0,4">
+                                    <TextBlock Text="Speed Unit:" Foreground="{DynamicResource FgSecondary}" VerticalAlignment="Center"/>
+                                    <ComboBox Name="SetCmbUnit" Width="190" HorizontalAlignment="Right">
+                                        <ComboBoxItem Content="Bytes/s (KB/s, MB/s)" Tag="Bytes"/>
+                                        <ComboBoxItem Content="Bits/s (Kbps, Mbps)" Tag="Bits"/>
+                                    </ComboBox>
+                                </Grid>
+                                <Grid Margin="0,4">
+                                    <TextBlock Text="Ping Target (Gateway / 8.8.8.8 / 1.1.1.1 / Off):" Foreground="{DynamicResource FgSecondary}" VerticalAlignment="Center"/>
+                                    <TextBox Name="SetTxtPingTarget" Style="{StaticResource InputBox}" Width="190" HorizontalAlignment="Right"/>
+                                </Grid>
+                                <CheckBox Name="SetChkHealth" Content="Enable 3-Layer Internet Health Monitor (Gateway, Internet, DNS)" Foreground="{DynamicResource FgPrimary}" Margin="0,6,0,2"/>
+                                <CheckBox Name="SetChkLossMon" Content="Enable Rolling Packet Loss Monitoring" Foreground="{DynamicResource FgPrimary}" Margin="0,2,0,2"/>
+                            </StackPanel>
+                        </Border>
+
+                        <Border Style="{StaticResource CardBorder}" Margin="0,0,0,10">
+                            <StackPanel>
+                                <TextBlock Text="Taskbar, Multi-Monitor &amp; Startup Behaviour" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}" Margin="0,0,0,8"/>
+                                <CheckBox Name="SetChkStartup"    Content="Start NetSpeedTaskbar automatically with Windows" Foreground="{DynamicResource FgPrimary}" Margin="0,2"/>
+                                <CheckBox Name="SetChkAutoDock"   Content="Auto-Dock Next to System Tray (tracks Shell_TrayWnd / TrayNotifyWnd)" Foreground="{DynamicResource FgPrimary}" Margin="0,2"/>
+                                <CheckBox Name="SetChkLock"       Content="Lock Taskbar Widget Position" Foreground="{DynamicResource FgPrimary}" Margin="0,2"/>
+                                <CheckBox Name="SetChkAutoHideFs" Content="Auto-Hide in Fullscreen / Games" Foreground="{DynamicResource FgPrimary}" Margin="0,2"/>
+                                <CheckBox Name="SetChkClickThru"  Content="Click-Through Mode (auto-enables System Tray Icon)" Foreground="{DynamicResource FgPrimary}" Margin="0,2"/>
+                                <CheckBox Name="SetChkTrayIcon"   Content="Show System Tray Icon" Foreground="{DynamicResource FgPrimary}" Margin="0,2"/>
+                                <CheckBox Name="SetChkShowWidget" Content="Show Floating Taskbar Widget" Foreground="{DynamicResource FgPrimary}" Margin="0,2"/>
+                                <CheckBox Name="SetChkMiniDash"   Content="Show Floating Mini Dashboard" Foreground="{DynamicResource FgPrimary}" Margin="0,2"/>
+                            </StackPanel>
+                        </Border>
+
+                        <StackPanel Orientation="Horizontal">
+                            <Button Name="BtnSetApply"  Content="Apply Settings"           Style="{StaticResource AccentBtn}" Margin="0,0,8,0"/>
+                            <Button Name="BtnSetSnap"   Content="Snap to Primary Taskbar"  Style="{StaticResource FluentBtn}" Margin="0,0,8,0"/>
+                            <Button Name="BtnSetReset"  Content="Reset to Factory Defaults" Style="{StaticResource FluentBtn}"/>
+                            <TextBlock Name="SetSavedLbl" Text="" FontSize="11" Foreground="#38E1B0" VerticalAlignment="Center" Margin="12,0,0,0"/>
+                        </StackPanel>
+                    </StackPanel>
+                </ScrollViewer>
+
+                <!-- 9. ABOUT PAGE -->
+                <ScrollViewer Name="PageAbout" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+                    <StackPanel>
+                        <Border Style="{StaticResource CardBorder}" Margin="0,0,0,12">
+                            <StackPanel>
+                                <TextBlock Text="NetSpeedTaskbar" FontSize="22" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}"/>
+                                <TextBlock Text="Lightweight Native Windows 11 Network Speed and Diagnostics Monitor" FontSize="12" Foreground="#38E1B0" Margin="0,3,0,10"/>
+                                <TextBlock Name="AbVersion"   Text="Version: 2.0.0" FontSize="11.5" Foreground="{DynamicResource FgPrimary}" Margin="0,2"/>
+                                <TextBlock Name="AbPublisher" Text="Publisher: Emmanuel Kgaphola" FontSize="11.5" Foreground="{DynamicResource FgSecondary}" Margin="0,2"/>
+                                <TextBlock Text="Copyright: Copyright (c) 2026 Emmanuel Kgaphola" FontSize="11.5" Foreground="{DynamicResource FgSecondary}" Margin="0,2"/>
+                                <TextBlock Text="Licence: MIT License (Open Source)" FontSize="11.5" Foreground="{DynamicResource FgSecondary}" Margin="0,2"/>
+                                <TextBlock Text="Updates: Manual releases published via GitHub (https://github.com/Kgaphola45/NetSpeed)" FontSize="11.5" Foreground="{DynamicResource FgSecondary}" Margin="0,2"/>
+                                <TextBlock Name="AbConfigDir" Text="Config Path: %APPDATA%\NetSpeedTaskbar" FontSize="11" Foreground="{DynamicResource FgMuted}" Margin="0,8,0,0"/>
+                            </StackPanel>
+                        </Border>
+                        <StackPanel Orientation="Horizontal">
+                            <Button Name="BtnAbOpenCfg" Content="Open Config Folder" Style="{StaticResource FluentBtn}" Margin="0,0,8,0"/>
+                            <Button Name="BtnAbGitHub"  Content="Open Project Repository" Style="{StaticResource FluentBtn}"/>
+                        </StackPanel>
+                    </StackPanel>
+                </ScrollViewer>
+            </Grid>
+        </Grid>
+
+        <!-- BOTTOM STATUS BAR -->
+        <Border Grid.Column="0" Grid.ColumnSpan="2" Grid.Row="1" Background="{DynamicResource BgSidebar}" BorderBrush="{DynamicResource BdSubtle}" BorderThickness="0,1,0,0" Padding="14,0">
+            <Grid>
+                <TextBlock Name="StatusLeft"  Text="Adapter: Checking..." FontSize="10.5" Foreground="{DynamicResource FgSecondary}" VerticalAlignment="Center"/>
+                <TextBlock Name="StatusRight" Text="Live: -- / --  |  Ping: -- ms  |  Quality: --" FontSize="10.5" Foreground="{DynamicResource FgSecondary}" HorizontalAlignment="Right" VerticalAlignment="Center" Typography.NumeralAlignment="Tabular"/>
+            </Grid>
+        </Border>
+    </Grid>
+</Window>
+"@
+
+    $uReader = [System.Xml.XmlReader]::Create([System.IO.StringReader]::new($unifiedXaml))
+    $uWin = [System.Windows.Markup.XamlReader]::Load($uReader)
+    $script:dashWindow = $uWin
+
+    $script:dashCtx = @{
+        Win              = $uWin
+        ActivePage       = $targetPage
+        TrafficTab       = 'Monthly'
+        ConnFilter       = 'Established'
+        EventFilter      = 'All'
+        DiagActiveTitle  = 'Network Diagnostics'
+        # Nav buttons
+        NavMap           = @{
+            Overview    = $uWin.FindName('NavOverview')
+            Diagnostics = $uWin.FindName('NavDiagnostics')
+            Traffic     = $uWin.FindName('NavTraffic')
+            Connections = $uWin.FindName('NavConnections')
+            Adapters    = $uWin.FindName('NavAdapters')
+            Events      = $uWin.FindName('NavEvents')
+            Alerts      = $uWin.FindName('NavAlerts')
+            Settings    = $uWin.FindName('NavSettings')
+            About       = $uWin.FindName('NavAbout')
+        }
+        PageMap          = @{
+            Overview    = $uWin.FindName('PageOverview')
+            Diagnostics = $uWin.FindName('PageDiagnostics')
+            Traffic     = $uWin.FindName('PageTraffic')
+            Connections = $uWin.FindName('PageConnections')
+            Adapters    = $uWin.FindName('PageAdapters')
+            Events      = $uWin.FindName('PageEvents')
+            Alerts      = $uWin.FindName('PageAlerts')
+            Settings    = $uWin.FindName('PageSettings')
+            About       = $uWin.FindName('PageAbout')
+        }
+        # Header / Sidebar / Status
+        HdrPageTitle     = $uWin.FindName('HdrPageTitle')
+        HdrPageSubtitle  = $uWin.FindName('HdrPageSubtitle')
+        HdrStatusPill    = $uWin.FindName('HdrStatusPill')
+        HdrStatusText    = $uWin.FindName('HdrStatusText')
+        BtnThemeToggle   = $uWin.FindName('BtnThemeToggle')
+        SideAdapterLbl   = $uWin.FindName('SideAdapterLbl')
+        SideSpeedLbl     = $uWin.FindName('SideSpeedLbl')
+        StatusLeft       = $uWin.FindName('StatusLeft')
+        StatusRight      = $uWin.FindName('StatusRight')
+        # Overview
+        OvDown           = $uWin.FindName('OvDown'); OvUp = $uWin.FindName('OvUp')
+        OvToday          = $uWin.FindName('OvToday'); OvMonth = $uWin.FindName('OvMonth')
+        OvPing           = $uWin.FindName('OvPing'); OvLoss = $uWin.FindName('OvLoss')
+        OvQuality        = $uWin.FindName('OvQuality'); OvAdapter = $uWin.FindName('OvAdapter')
+        OvGraphScale     = $uWin.FindName('OvGraphScale'); OvBwCanvas = $uWin.FindName('OvBwCanvas')
+        OvBwDownArea     = $uWin.FindName('OvBwDownArea'); OvBwUpArea = $uWin.FindName('OvBwUpArea')
+        OvBwDownLine     = $uWin.FindName('OvBwDownLine'); OvBwUpLine = $uWin.FindName('OvBwUpLine')
+        OvTopAppsPanel   = $uWin.FindName('OvTopAppsPanel')
+        # Diagnostics
+        TxtTraceTarget   = $uWin.FindName('TxtTraceTarget')
+        BtnDiagCancel    = $uWin.FindName('BtnDiagCancel')
+        DiagStatusLbl    = $uWin.FindName('DiagStatusLbl')
+        DiagProgress     = $uWin.FindName('DiagProgress')
+        DiagResultsPanel = $uWin.FindName('DiagResultsPanel')
+        # Traffic
+        TrTodayVal       = $uWin.FindName('TrTodayVal'); TrTodaySub = $uWin.FindName('TrTodaySub')
+        TrMonthVal       = $uWin.FindName('TrMonthVal'); TrMonthSub = $uWin.FindName('TrMonthSub')
+        TrCapVal         = $uWin.FindName('TrCapVal');   TrCapBar   = $uWin.FindName('TrCapBar')
+        BtnTrMonth       = $uWin.FindName('BtnTrMonth'); BtnTrToday = $uWin.FindName('BtnTrToday'); BtnTrDays = $uWin.FindName('BtnTrDays')
+        TxtTrSearch      = $uWin.FindName('TxtTrSearch'); TrListPanel = $uWin.FindName('TrListPanel')
+        # Connections
+        BtnConnEstab     = $uWin.FindName('BtnConnEstab'); BtnConnAll = $uWin.FindName('BtnConnAll')
+        TxtConnSearch    = $uWin.FindName('TxtConnSearch'); ConnCountLbl = $uWin.FindName('ConnCountLbl'); ConnListPanel = $uWin.FindName('ConnListPanel')
+        # Adapters
+        AdpActivePanel   = $uWin.FindName('AdpActivePanel'); AdpListPanel = $uWin.FindName('AdpListPanel'); BtnAdpPubIp = $uWin.FindName('BtnAdpPubIp')
+        # Events
+        BtnEvAll         = $uWin.FindName('BtnEvAll'); BtnEvErr = $uWin.FindName('BtnEvErr'); BtnEvWarn = $uWin.FindName('BtnEvWarn'); BtnEvInfo = $uWin.FindName('BtnEvInfo')
+        EvListPanel      = $uWin.FindName('EvListPanel')
+        # Alerts
+        AlChkPing        = $uWin.FindName('AlChkPing'); AlTxtPing = $uWin.FindName('AlTxtPing')
+        AlChkLoss        = $uWin.FindName('AlChkLoss'); AlTxtLoss = $uWin.FindName('AlTxtLoss')
+        AlChkSpeed       = $uWin.FindName('AlChkSpeed'); AlTxtSpeed = $uWin.FindName('AlTxtSpeed'); AlChkSpeedAct = $uWin.FindName('AlChkSpeedAct')
+        AlChkDisc        = $uWin.FindName('AlChkDisc'); AlTxtDisc = $uWin.FindName('AlTxtDisc')
+        AlChkHealth      = $uWin.FindName('AlChkHealth'); AlTxtCool = $uWin.FindName('AlTxtCool')
+        AlTxtCap         = $uWin.FindName('AlTxtCap'); AlCmbCapPeriod = $uWin.FindName('AlCmbCapPeriod'); AlSavedLbl = $uWin.FindName('AlSavedLbl')
+        # Settings
+        SetCmbTheme      = $uWin.FindName('SetCmbTheme'); SetCmbLayout = $uWin.FindName('SetCmbLayout')
+        SetCmbSize       = $uWin.FindName('SetCmbSize'); SetCmbOpacity = $uWin.FindName('SetCmbOpacity')
+        SetCmbRate       = $uWin.FindName('SetCmbRate'); SetCmbUnit = $uWin.FindName('SetCmbUnit')
+        SetTxtPingTarget = $uWin.FindName('SetTxtPingTarget'); SetChkHealth = $uWin.FindName('SetChkHealth'); SetChkLossMon = $uWin.FindName('SetChkLossMon')
+        SetChkStartup    = $uWin.FindName('SetChkStartup'); SetChkAutoDock = $uWin.FindName('SetChkAutoDock'); SetChkLock = $uWin.FindName('SetChkLock')
+        SetChkAutoHideFs = $uWin.FindName('SetChkAutoHideFs'); SetChkClickThru = $uWin.FindName('SetChkClickThru')
+        SetChkTrayIcon   = $uWin.FindName('SetChkTrayIcon'); SetChkShowWidget = $uWin.FindName('SetChkShowWidget'); SetChkMiniDash = $uWin.FindName('SetChkMiniDash')
+        SetSavedLbl      = $uWin.FindName('SetSavedLbl')
+        # About
+        AbConfigDir      = $uWin.FindName('AbConfigDir')
+    }
+
+    $script:dashCtx.AbConfigDir.Text = "Config Path: $configDir"
+    Apply-UnifiedTheme $script:Config.DashboardTheme
+
+    # Populate Alerts & Settings controls from current config
+    $script:dashPopulateFormsAct = {
+        $ctx = $script:dashCtx; if (-not $ctx) { return }
+        $ctx.AlChkPing.IsChecked     = [bool]$script:Config.AlertPingEnabled
+        $ctx.AlTxtPing.Text          = [string]$script:Config.AlertPingThresholdMs
+        $ctx.AlChkLoss.IsChecked     = [bool]$script:Config.AlertLossEnabled
+        $ctx.AlTxtLoss.Text          = [string]$script:Config.AlertLossThresholdPct
+        $ctx.AlChkSpeed.IsChecked    = [bool]$script:Config.AlertLowSpeedEnabled
+        $ctx.AlTxtSpeed.Text         = [string]$script:Config.AlertLowSpeedThresholdMbps
+        $ctx.AlChkSpeedAct.IsChecked = [bool]$script:Config.AlertLowSpeedActiveOnly
+        $ctx.AlChkDisc.IsChecked     = [bool]$script:Config.AlertDisconnectEnabled
+        $ctx.AlTxtDisc.Text          = [string]$script:Config.AlertDisconnectSeconds
+        $ctx.AlChkHealth.IsChecked   = [bool]$script:Config.HealthAlertEnabled
+        $ctx.AlTxtCool.Text          = [string]$script:Config.AlertCooldownSeconds
+        $ctx.AlTxtCap.Text           = if ($script:Config.DataCapValue -gt 0) { "$($script:Config.DataCapValue) $($script:Config.DataCapUnit)" } else { '0' }
+        $ctx.AlCmbCapPeriod.SelectedIndex = if ($script:Config.DataCapPeriod -eq 'Daily') { 1 } else { 0 }
+
+        foreach ($ci in $ctx.SetCmbTheme.Items)   { if ($ci.Tag -eq $script:Config.Theme) { $ctx.SetCmbTheme.SelectedItem = $ci; break } }
+        foreach ($ci in $ctx.SetCmbLayout.Items)  { if ($ci.Tag -eq $script:Config.Layout) { $ctx.SetCmbLayout.SelectedItem = $ci; break } }
+        foreach ($ci in $ctx.SetCmbSize.Items)    { if ($ci.Tag -eq $script:Config.FontSizePreset) { $ctx.SetCmbSize.SelectedItem = $ci; break } }
+        foreach ($ci in $ctx.SetCmbOpacity.Items) { if ([Math]::Abs([double]$ci.Tag - [double]$script:Config.Opacity) -lt 0.05) { $ctx.SetCmbOpacity.SelectedItem = $ci; break } }
+        foreach ($ci in $ctx.SetCmbRate.Items)    { if ([int]$ci.Tag -eq [int]$script:Config.IntervalMs) { $ctx.SetCmbRate.SelectedItem = $ci; break } }
+        foreach ($ci in $ctx.SetCmbUnit.Items)    { if ($ci.Tag -eq $script:Config.SpeedUnit) { $ctx.SetCmbUnit.SelectedItem = $ci; break } }
+        $ctx.SetTxtPingTarget.Text       = [string]$script:Config.PingTarget
+        $ctx.SetChkHealth.IsChecked      = [bool]$script:Config.HealthMonitorEnabled
+        $ctx.SetChkLossMon.IsChecked     = [bool]$script:Config.PacketLossMonitoringEnabled
+        $ctx.SetChkStartup.IsChecked     = Test-StartupEnabled
+        $ctx.SetChkAutoDock.IsChecked    = [bool]$script:Config.AutoDockToTray
+        $ctx.SetChkLock.IsChecked        = [bool]$script:Config.Locked
+        $ctx.SetChkAutoHideFs.IsChecked  = [bool]$script:Config.AutoHideFullscreen
+        $ctx.SetChkClickThru.IsChecked   = [bool]$script:Config.ClickThrough
+        $ctx.SetChkTrayIcon.IsChecked    = [bool]$script:Config.ShowTrayIcon
+        $ctx.SetChkShowWidget.IsChecked  = [bool]$script:Config.ShowTaskbarWidget
+        $ctx.SetChkMiniDash.IsChecked    = [bool]$script:Config.ShowMiniDashboard
+    }
+
+    # Main Refresh Controller (consumes existing monitoring state; zero duplicate polling!)
+    $script:dashRefreshAct = {
+        param([bool]$forceStatic = $false)
+        $ctx = $script:dashCtx
+        if (-not $ctx -or -not $ctx.Win -or -not $ctx.Win.IsLoaded) { return }
+
+        $aD = [char]0x2193; $aU = [char]0x2191
+        $downTxt = "$($valDownStacked.Text)$($unitDownStacked.Text)"
+        $upTxt   = "$($valUpStacked.Text)$($unitUpStacked.Text)"
+        $adpTxt  = if ($tipAdapterName) { [string]$tipAdapterName.Text } else { 'Checking...' }
+        $qObj    = $script:currentQuality
+
+        $ctx.SideAdapterLbl.Text = $adpTxt
+        $ctx.SideSpeedLbl.Text   = "$aD $downTxt   $aU $upTxt"
+        $ctx.StatusLeft.Text     = "Adapter: $adpTxt"
+        $pingStr = if ($qObj -and $qObj.LatencyMs -ge 0) { "$($qObj.LatencyMs) ms" } else { '-- ms' }
+        $qStr    = if ($qObj) { "$($qObj.Score)/100 ($($qObj.Label))" } else { '--' }
+        $ctx.StatusRight.Text    = "$aD $downTxt   $aU $upTxt   |   Ping: $pingStr   |   Quality: $qStr"
+
+        # Header Status Pill
+        if ($script:Config.HealthMonitorEnabled -and $script:healthData) {
+            $ctx.HdrStatusText.Text = $script:healthData.ShortStatus
+            $pillCol = if ($script:healthData.OverallState -eq 'Healthy') { '#38E1B0' } elseif ($script:healthData.OverallState -eq 'Warn') { '#FFA447' } else { '#FF4D4D' }
+            $ctx.HdrStatusText.Foreground  = $brushConverter.ConvertFromString($pillCol)
+            $ctx.HdrStatusPill.BorderBrush = $brushConverter.ConvertFromString($pillCol)
+        }
+
+        $isDark = ($script:Config.DashboardTheme -ne 'Light')
+        $fgMain = $brushConverter.ConvertFromString($(if ($isDark) { '#F3F3F3' } else { '#1A1A1A' }))
+        $fgSub  = $brushConverter.ConvertFromString($(if ($isDark) { '#A6B7C9' } else { '#475569' }))
+        $rowBg  = $brushConverter.ConvertFromString($(if ($isDark) { '#1C1C1C' } else { '#F8FAFC' }))
+        $bMint  = $brushConverter.ConvertFromString('#38E1B0')
+        $bAmber = $brushConverter.ConvertFromString('#FFA447')
+        $bRed   = $brushConverter.ConvertFromString('#FF6B7A')
+
+        $pg = $ctx.ActivePage
+
+        if ($pg -eq 'Overview') {
+            $tToday = $script:Config.DailyRxBytes + $script:Config.DailyTxBytes
+            $tMonth = $script:Config.MonthlyRxBytes + $script:Config.MonthlyTxBytes
+            $ctx.OvDown.Text    = $downTxt
+            $ctx.OvUp.Text      = $upTxt
+            $ctx.OvToday.Text   = "Today: $(Format-DataSize $tToday)"
+            $ctx.OvMonth.Text   = "Month: $(Format-DataSize $tMonth)"
+            $ctx.OvPing.Text    = $pingStr
+            $ctx.OvLoss.Text    = if ($qObj) { ("Loss: {0:0.#}%  |  Jitter: {1} ms" -f $qObj.LossPct, $(if ($qObj.JitterMs -ge 0) { $qObj.JitterMs } else { '--' })) } else { 'Loss: --' }
+            $ctx.OvQuality.Text = if ($qObj) { "$($qObj.Score)/100" } else { '--/100' }
+            $ctx.OvAdapter.Text = $adpTxt
+
+            # Real-time bandwidth graph
+            $hist = $script:analyticsHistory; $cnt = $hist.Count
+            $w = if ($ctx.OvBwCanvas.ActualWidth -gt 20) { $ctx.OvBwCanvas.ActualWidth } else { 680.0 }
+            $h = if ($ctx.OvBwCanvas.ActualHeight -gt 20) { $ctx.OvBwCanvas.ActualHeight } else { 155.0 }
+            $maxY = 10240.0
+            foreach ($pt in $hist) { if ($pt.DownBps -gt $maxY) { $maxY = $pt.DownBps }; if ($pt.UpBps -gt $maxY) { $maxY = $pt.UpBps } }
+            $maxY = $maxY * 1.15
+            $fm = Format-Speed $maxY
+            $ctx.OvGraphScale.Text = "Scale: 0 - $($fm.Val)$($fm.Unit)"
+            if ($cnt -ge 2) {
+                $pD = New-Object System.Windows.Media.PointCollection; $pU = New-Object System.Windows.Media.PointCollection
+                $aDA = New-Object System.Windows.Media.PointCollection; $aUA = New-Object System.Windows.Media.PointCollection
+                $aDA.Add((New-Object System.Windows.Point(0, $h))); $aUA.Add((New-Object System.Windows.Point(0, $h)))
+                for ($i = 0; $i -lt $cnt; $i++) {
+                    $x  = ($i / [Math]::Max(1, $cnt - 1)) * $w
+                    $yD = [Math]::Max(3.0, $h - (($hist[$i].DownBps / $maxY) * ($h - 6.0)) - 2.0)
+                    $yU = [Math]::Max(3.0, $h - (($hist[$i].UpBps   / $maxY) * ($h - 6.0)) - 2.0)
+                    $pD.Add((New-Object System.Windows.Point($x, $yD))); $pU.Add((New-Object System.Windows.Point($x, $yU)))
+                    $aDA.Add((New-Object System.Windows.Point($x, $yD))); $aUA.Add((New-Object System.Windows.Point($x, $yU)))
+                }
+                $aDA.Add((New-Object System.Windows.Point($w, $h))); $aUA.Add((New-Object System.Windows.Point($w, $h)))
+                $ctx.OvBwDownLine.Points = $pD; $ctx.OvBwUpLine.Points = $pU
+                $ctx.OvBwDownArea.Points = $aDA; $ctx.OvBwUpArea.Points = $aUA
+            }
+
+            if ($forceStatic -or ($script:tickCounter % 3 -eq 0)) {
+                $ctx.OvTopAppsPanel.Children.Clear()
+                $topApps = @(Get-AppUsageSortedList $script:AppUsage.Monthly 'Total' | Select-Object -First 5)
+                if ($topApps.Count -eq 0) {
+                    $tb = New-Object System.Windows.Controls.TextBlock; $tb.Text = 'Collecting per-app usage data...'; $tb.Foreground = $fgSub; $tb.FontSize = 11
+                    $ctx.OvTopAppsPanel.Children.Add($tb) | Out-Null
+                } else {
+                    foreach ($ap in $topApps) {
+                        $g = New-Object System.Windows.Controls.Grid; $g.Margin = New-Object System.Windows.Thickness(0, 3, 0, 3)
+                        $t1 = New-Object System.Windows.Controls.TextBlock; $t1.Text = $ap.Name; $t1.Foreground = $fgMain; $t1.FontSize = 11.5; $t1.FontWeight = [System.Windows.FontWeights]::SemiBold
+                        $t2 = New-Object System.Windows.Controls.TextBlock; $t2.Text = ("{0}  ({1}{2} / {3}{4})" -f (Format-DataSize $ap.Total), $aD, (Format-DataSize $ap.Rx), $aU, (Format-DataSize $ap.Tx)); $t2.Foreground = $fgSub; $t2.FontSize = 11; $t2.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Right
+                        $g.Children.Add($t1) | Out-Null; $g.Children.Add($t2) | Out-Null
+                        $ctx.OvTopAppsPanel.Children.Add($g) | Out-Null
+                    }
+                }
+            }
+        } elseif ($pg -eq 'Traffic' -and ($forceStatic -or ($script:tickCounter % 4 -eq 0))) {
+            $tToday = $script:Config.DailyRxBytes + $script:Config.DailyTxBytes
+            $tMonth = $script:Config.MonthlyRxBytes + $script:Config.MonthlyTxBytes
+            $ctx.TrTodayVal.Text = Format-DataSize $tToday
+            $ctx.TrTodaySub.Text = "$aD $(Format-DataSize $script:Config.DailyRxBytes)  |  $aU $(Format-DataSize $script:Config.DailyTxBytes)"
+            $ctx.TrMonthVal.Text = Format-DataSize $tMonth
+            $ctx.TrMonthSub.Text = "$aD $(Format-DataSize $script:Config.MonthlyRxBytes)  |  $aU $(Format-DataSize $script:Config.MonthlyTxBytes)"
+            $capB = Get-DataCapBytes
+            if ($capB -gt 0) {
+                $usedB = if ($script:Config.DataCapPeriod -eq 'Daily') { $tToday } else { $tMonth }
+                $pct   = [Math]::Min(100.0, ($usedB / $capB) * 100.0)
+                $ctx.TrCapVal.Text  = ("{0:0.1}% of {1}" -f (($usedB / $capB) * 100.0), (Get-DataCapDisplay))
+                $ctx.TrCapBar.Value = $pct
+            } else {
+                $ctx.TrCapVal.Text  = 'Unlimited (No Cap)'
+                $ctx.TrCapBar.Value = 0
+            }
+
+            $ctx.TrListPanel.Children.Clear()
+            $flt = if ($ctx.TxtTrSearch.Text) { $ctx.TxtTrSearch.Text.Trim().ToLower() } else { '' }
+            if ($ctx.TrafficTab -eq 'Days') {
+                $days = @([PSCustomObject]@{ Key = "$($script:AppUsage.DailyDate) (Today)"; Rx = $script:Config.DailyRxBytes; Tx = $script:Config.DailyTxBytes })
+                foreach ($dk in ($script:AppUsage.DailyArchive.Keys | Sort-Object -Descending)) {
+                    if ($dk -eq $script:AppUsage.DailyDate) { continue }
+                    $d = $script:AppUsage.DailyArchive[$dk]
+                    $days += [PSCustomObject]@{ Key = $dk; Rx = [long]$d.TotalRx; Tx = [long]$d.TotalTx }
+                }
+                foreach ($dy in $days) {
+                    $bd = New-Object System.Windows.Controls.Border; $bd.Background = $rowBg; $bd.CornerRadius = New-Object System.Windows.CornerRadius(5); $bd.Padding = New-Object System.Windows.Thickness(10,6,10,6); $bd.Margin = New-Object System.Windows.Thickness(0,2,0,2)
+                    $g = New-Object System.Windows.Controls.Grid
+                    $t1 = New-Object System.Windows.Controls.TextBlock; $t1.Text = $dy.Key; $t1.Foreground = $fgMain; $t1.FontSize = 11.5; $t1.FontWeight = [System.Windows.FontWeights]::SemiBold
+                    $t2 = New-Object System.Windows.Controls.TextBlock; $t2.Text = ("{0}   ({1}{2} / {3}{4})" -f (Format-DataSize ($dy.Rx + $dy.Tx)), $aD, (Format-DataSize $dy.Rx), $aU, (Format-DataSize $dy.Tx)); $t2.Foreground = $fgSub; $t2.FontSize = 11; $t2.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Right
+                    $g.Children.Add($t1) | Out-Null; $g.Children.Add($t2) | Out-Null; $bd.Child = $g; $ctx.TrListPanel.Children.Add($bd) | Out-Null
+                }
+            } else {
+                $map = if ($ctx.TrafficTab -eq 'Daily') { $script:AppUsage.Daily } else { $script:AppUsage.Monthly }
+                $rows = @(Get-AppUsageSortedList $map 'Total')
+                if ($flt) { $rows = @($rows | Where-Object { $_.Name.ToLower().Contains($flt) -or $_.Exe.ToLower().Contains($flt) }) }
+                if ($rows.Count -eq 0) {
+                    $tb = New-Object System.Windows.Controls.TextBlock; $tb.Text = 'No per-app usage recorded yet for this period.'; $tb.Foreground = $fgSub; $tb.Margin = New-Object System.Windows.Thickness(8,16,8,8)
+                    $ctx.TrListPanel.Children.Add($tb) | Out-Null
+                } else {
+                    $rk = 0
+                    foreach ($r in ($rows | Select-Object -First 40)) {
+                        $rk++
+                        $bd = New-Object System.Windows.Controls.Border; $bd.Background = $rowBg; $bd.CornerRadius = New-Object System.Windows.CornerRadius(5); $bd.Padding = New-Object System.Windows.Thickness(10,6,10,6); $bd.Margin = New-Object System.Windows.Thickness(0,2,0,2)
+                        $g = New-Object System.Windows.Controls.Grid
+                        $t1 = New-Object System.Windows.Controls.TextBlock; $t1.Text = "#$rk  $($r.Name)  ($($r.Exe))"; $t1.Foreground = $fgMain; $t1.FontSize = 11.5; $t1.FontWeight = [System.Windows.FontWeights]::SemiBold
+                        $t2 = New-Object System.Windows.Controls.TextBlock; $t2.Text = ("{0} ({1:0.1}%)   {2}{3} / {4}{5}" -f (Format-DataSize $r.Total), $r.Pct, $aD, (Format-DataSize $r.Rx), $aU, (Format-DataSize $r.Tx)); $t2.Foreground = $fgSub; $t2.FontSize = 11; $t2.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Right
+                        $g.Children.Add($t1) | Out-Null; $g.Children.Add($t2) | Out-Null; $bd.Child = $g; $ctx.TrListPanel.Children.Add($bd) | Out-Null
+                    }
+                }
+            }
+        } elseif ($pg -eq 'Connections' -and $forceStatic) {
+            $ctx.ConnListPanel.Children.Clear()
+            $flt = if ($ctx.TxtConnSearch.Text) { $ctx.TxtConnSearch.Text.Trim().ToLower() } else { '' }
+            $rows = @($script:tcpConnData)
+            if ($ctx.ConnFilter -eq 'Established') { $rows = @($rows | Where-Object { $_.State -eq 'Established' }) }
+            if ($flt) { $rows = @($rows | Where-Object { $_.Process.ToLower().Contains($flt) -or $_.LocalAddr.ToLower().Contains($flt) -or $_.RemoteAddr.ToLower().Contains($flt) }) }
+            $ctx.ConnCountLbl.Text = "$($rows.Count) connection(s)"
+            if ($rows.Count -eq 0) {
+                $tb = New-Object System.Windows.Controls.TextBlock; $tb.Text = 'No matching TCP connections (click Refresh to scan).'; $tb.Foreground = $fgSub; $tb.Margin = New-Object System.Windows.Thickness(8,16,8,8)
+                $ctx.ConnListPanel.Children.Add($tb) | Out-Null
+            } else {
+                foreach ($c in ($rows | Select-Object -First 80)) {
+                    $bd = New-Object System.Windows.Controls.Border; $bd.Background = $rowBg; $bd.CornerRadius = New-Object System.Windows.CornerRadius(4); $bd.Padding = New-Object System.Windows.Thickness(9,5,9,5); $bd.Margin = New-Object System.Windows.Thickness(0,2,0,2)
+                    $g = New-Object System.Windows.Controls.Grid
+                    $c1 = New-Object System.Windows.Controls.ColumnDefinition; $c1.Width = New-Object System.Windows.GridLength(160)
+                    $c2 = New-Object System.Windows.Controls.ColumnDefinition; $c2.Width = New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star)
+                    $c3 = New-Object System.Windows.Controls.ColumnDefinition; $c3.Width = New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star)
+                    $c4 = New-Object System.Windows.Controls.ColumnDefinition; $c4.Width = New-Object System.Windows.GridLength(90)
+                    $g.ColumnDefinitions.Add($c1); $g.ColumnDefinitions.Add($c2); $g.ColumnDefinitions.Add($c3); $g.ColumnDefinitions.Add($c4)
+
+                    $tP = New-Object System.Windows.Controls.TextBlock; $tP.Text = "$($c.Process) ($($c.Pid))"; $tP.Foreground = $fgMain; $tP.FontSize = 11; $tP.FontWeight = [System.Windows.FontWeights]::SemiBold; $tP.TextTrimming = 'CharacterEllipsis'
+                    $tL = New-Object System.Windows.Controls.TextBlock; $tL.Text = $c.LocalAddr;  $tL.Foreground = $fgSub; $tL.FontSize = 10.5; $tL.TextTrimming = 'CharacterEllipsis'
+                    $tR = New-Object System.Windows.Controls.TextBlock; $tR.Text = $c.RemoteAddr; $tR.Foreground = $fgSub; $tR.FontSize = 10.5; $tR.TextTrimming = 'CharacterEllipsis'
+                    $tS = New-Object System.Windows.Controls.TextBlock; $tS.Text = $c.State;      $tS.Foreground = $(if ($c.State -eq 'Established') { $bMint } else { $fgSub }); $tS.FontSize = 10.5; $tS.HorizontalAlignment = 'Right'
+                    [System.Windows.Controls.Grid]::SetColumn($tP,0); [System.Windows.Controls.Grid]::SetColumn($tL,1); [System.Windows.Controls.Grid]::SetColumn($tR,2); [System.Windows.Controls.Grid]::SetColumn($tS,3)
+                    $g.Children.Add($tP)|Out-Null; $g.Children.Add($tL)|Out-Null; $g.Children.Add($tR)|Out-Null; $g.Children.Add($tS)|Out-Null
+                    $bd.Child = $g; $ctx.ConnListPanel.Children.Add($bd) | Out-Null
+                }
+            }
+        } elseif ($pg -eq 'Adapters' -and $forceStatic) {
+            $ctx.AdpActivePanel.Children.Clear()
+            $ctx.AdpListPanel.Children.Clear()
+            $actIfs = Get-TargetInterfaces
+            if ($actIfs.Count -gt 0) {
+                $ifc = $actIfs[0]; $ipp = $ifc.GetIPProperties()
+                $u4 = ($ipp.UnicastAddresses | Where-Object { $_.Address.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork } | Select-Object -First 1).Address.ToString()
+                $gw = ($ipp.GatewayAddresses | Where-Object { $_.Address.ToString() -ne '0.0.0.0' -and $_.Address.ToString() -ne '::' } | Select-Object -First 1).Address.ToString()
+                $dns = @($ipp.DnsAddresses | Where-Object { $_.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork } | ForEach-Object { $_.ToString() }) -join ', '
+                $kvPairs = @(
+                    @('Active Adapter', "$($ifc.Name) - $($ifc.Description)"),
+                    @('Status', $ifc.OperationalStatus.ToString()),
+                    @('Local IPv4', $(if ($u4) { $u4 } else { '--' })),
+                    @('Default Gateway', $(if ($gw) { $gw } else { '--' })),
+                    @('DNS Servers', $(if ($dns) { $dns } else { '--' })),
+                    @('Public IP', $(if ($script:cachedPublicIp) { $script:cachedPublicIp } else { 'Click "Fetch Public IP" above' }))
+                )
+                if ($ifc.NetworkInterfaceType -eq 'Wireless80211') {
+                    $w = Get-CachedWifiDetails $ifc.Id
+                    if ($w -and $w.Connected) {
+                        $kvPairs += ,@('Wi-Fi SSID', $w.Ssid)
+                        $kvPairs += ,@('Signal Strength', "$($w.SignalQuality)% ($($w.RssiDbm) dBm)")
+                        $kvPairs += ,@('Band / Channel', "$($w.Band) | Ch $($w.Channel) ($($w.PhyLabel))")
+                        $kvPairs += ,@('Link Speed', "$([int]$w.RxMbps) / $([int]$w.TxMbps) Mbps")
+                    }
+                } else {
+                    $kvPairs += ,@('Link Speed', $(if ($ifc.Speed -gt 0) { "$([int]($ifc.Speed / 1000000)) Mbps" } else { '--' }))
+                }
+                foreach ($kv in $kvPairs) {
+                    $g = New-Object System.Windows.Controls.Grid; $g.Margin = New-Object System.Windows.Thickness(0, 3, 0, 3)
+                    $k = New-Object System.Windows.Controls.TextBlock; $k.Text = $kv[0]; $k.Foreground = $fgSub; $k.FontSize = 11.5
+                    $v = New-Object System.Windows.Controls.TextBlock; $v.Text = $kv[1]; $v.Foreground = $fgMain; $v.FontSize = 11.5; $v.FontWeight = [System.Windows.FontWeights]::SemiBold; $v.HorizontalAlignment = 'Right'
+                    $g.Children.Add($k)|Out-Null; $g.Children.Add($v)|Out-Null
+                    $ctx.AdpActivePanel.Children.Add($g) | Out-Null
+                }
+            } else {
+                $tb = New-Object System.Windows.Controls.TextBlock; $tb.Text = 'No active network adapter connected.'; $tb.Foreground = $bRed
+                $ctx.AdpActivePanel.Children.Add($tb) | Out-Null
+            }
+
+            $allIfs = [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() | Where-Object { $_.NetworkInterfaceType -notin 'Loopback','Tunnel' } | Sort-Object OperationalStatus, Name -Descending
+            foreach ($ni in $allIfs) {
+                $bd = New-Object System.Windows.Controls.Border; $bd.Background = $rowBg; $bd.CornerRadius = New-Object System.Windows.CornerRadius(5); $bd.Padding = New-Object System.Windows.Thickness(10,6,10,6); $bd.Margin = New-Object System.Windows.Thickness(0,2,0,2)
+                $g = New-Object System.Windows.Controls.Grid
+                $t1 = New-Object System.Windows.Controls.TextBlock; $t1.Text = "$($ni.Name)  ($($ni.Description))"; $t1.Foreground = $fgMain; $t1.FontSize = 11.5; $t1.FontWeight = [System.Windows.FontWeights]::SemiBold
+                $t2 = New-Object System.Windows.Controls.TextBlock; $t2.Text = "$($ni.OperationalStatus)  |  $($ni.NetworkInterfaceType)"; $t2.Foreground = $(if ($ni.OperationalStatus -eq 'Up') { $bMint } else { $fgSub }); $t2.FontSize = 11; $t2.HorizontalAlignment = 'Right'
+                $g.Children.Add($t1)|Out-Null; $g.Children.Add($t2)|Out-Null; $bd.Child = $g; $ctx.AdpListPanel.Children.Add($bd) | Out-Null
+            }
+        } elseif ($pg -eq 'Events' -and ($forceStatic -or ($script:tickCounter % 3 -eq 0))) {
+            $ctx.EvListPanel.Children.Clear()
+            $evts = @($script:networkEventLog)
+            if ($ctx.EventFilter -ne 'All') { $evts = @($evts | Where-Object { $_.Level -eq $ctx.EventFilter }) }
+            if ($evts.Count -eq 0) {
+                $tb = New-Object System.Windows.Controls.TextBlock; $tb.Text = 'No network events recorded for this filter yet.'; $tb.Foreground = $fgSub; $tb.Margin = New-Object System.Windows.Thickness(6,12,6,6)
+                $ctx.EvListPanel.Children.Add($tb) | Out-Null
+            } else {
+                foreach ($ev in $evts) {
+                    $tb = New-Object System.Windows.Controls.TextBlock
+                    $tb.Text = "[$($ev.TimeStr)]  $($ev.Category)  -  $($ev.Message)"
+                    $tb.FontSize = 11.5; $tb.TextWrapping = 'Wrap'; $tb.Margin = New-Object System.Windows.Thickness(4, 3, 4, 3)
+                    $tb.Foreground = if ($ev.Level -eq 'Error') { $bRed } elseif ($ev.Level -eq 'Warning') { $bAmber } else { $bMint }
+                    $ctx.EvListPanel.Children.Add($tb) | Out-Null
+                }
+            }
+        }
+    }
+
+    # Navigation Controller (switches pages strictly inside this single window)
+    $script:dashSwitchPageAct = {
+        param([string]$pgName)
+        $ctx = $script:dashCtx; if (-not $ctx) { return }
+        $ctx.ActivePage = $pgName
+        $script:Config.LastDashboardPage = $pgName
+        Save-Config
+
+        $subtitles = @{
+            Overview    = 'Live network throughput, latency, quality score, and top consumers'
+            Diagnostics = 'Run real asynchronous network tests, DNS benchmarks, and traceroute'
+            Traffic     = 'Daily and monthly bandwidth consumption, per-app usage, and data cap progress'
+            Connections = 'Live active TCP connections with remote endpoints and process ownership'
+            Adapters    = 'Network adapters, Wi-Fi signal strength, band, channel, IPv4, gateway, and DNS'
+            Events      = 'Timestamped log of disconnections, outages, adapter changes, and alerts'
+            Alerts      = 'Configure latency, packet loss, speed, outage, and data cap alert thresholds'
+            Settings    = 'Appearance, taskbar widget behaviour, multi-monitor docking, and startup'
+            About       = 'Application version, publisher, licence, and configuration details'
+        }
+        $titles = @{
+            Overview = 'Overview'; Diagnostics = 'Diagnostics'; Traffic = 'Traffic Analytics'
+            Connections = 'Connections'; Adapters = 'Wi-Fi & Adapters'; Events = 'Event History'
+            Alerts = 'Alerts'; Settings = 'Settings'; About = 'About NetSpeedTaskbar'
+        }
+        $ctx.HdrPageTitle.Text    = $titles[$pgName]
+        $ctx.HdrPageSubtitle.Text = $subtitles[$pgName]
+
+        $actBg = $ctx.Win.Resources['NavActive']
+        $fgAct = $ctx.Win.Resources['FgPrimary']
+        $fgDef = $ctx.Win.Resources['FgSecondary']
+        foreach ($k in $ctx.NavMap.Keys) {
+            $isAct = ($k -eq $pgName)
+            $ctx.NavMap[$k].Background = if ($isAct) { $actBg } else { [System.Windows.Media.Brushes]::Transparent }
+            $ctx.NavMap[$k].Foreground = if ($isAct) { $fgAct } else { $fgDef }
+            $ctx.NavMap[$k].FontWeight = if ($isAct) { [System.Windows.FontWeights]::SemiBold } else { [System.Windows.FontWeights]::Normal }
+            $ctx.PageMap[$k].Visibility = if ($isAct) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+        }
+
+        if ($pgName -eq 'Connections') { Start-TcpConnectionsSnapshot }
+        if ($pgName -in 'Alerts','Settings') { & $script:dashPopulateFormsAct }
+        & $script:dashRefreshAct $true
+    }
+
+    # Wire Sidebar Navigation Buttons
+    foreach ($nk in @('Overview','Diagnostics','Traffic','Connections','Adapters','Events','Alerts','Settings','About')) {
+        $btn = $script:dashCtx.NavMap[$nk]
+        $btn.Tag = $nk
+        $btn.Add_Click({
+            param($s, $e)
+            if ($script:dashSwitchPageAct) { & $script:dashSwitchPageAct ([string]$s.Tag) }
+        })
+    }
+
+    # Header Theme Toggle
+    $script:dashCtx.BtnThemeToggle.Add_Click({
+        $script:Config.DashboardTheme = if ($script:Config.DashboardTheme -eq 'Light') { 'Dark' } else { 'Light' }
+        Save-Config
+        Apply-UnifiedTheme $script:Config.DashboardTheme
+        if ($script:dashSwitchPageAct -and $script:dashCtx) { & $script:dashSwitchPageAct $script:dashCtx.ActivePage }
+    })
+
+    # Overview shortcut button
+    $uWin.FindName('BtnOvGoTraffic').Add_Click({ if ($script:dashSwitchPageAct) { & $script:dashSwitchPageAct 'Traffic' } })
+
+    # Diagnostics buttons
+    $uWin.FindName('BtnDiagFull').Add_Click({     Start-UnifiedDiagnostics -TestType 'Full' })
+    $uWin.FindName('BtnDiagInternet').Add_Click({ Start-UnifiedDiagnostics -TestType 'Internet' })
+    $uWin.FindName('BtnDiagGateway').Add_Click({  Start-UnifiedDiagnostics -TestType 'Gateway' })
+    $uWin.FindName('BtnDiagLatency').Add_Click({  Start-UnifiedDiagnostics -TestType 'Latency' })
+    $uWin.FindName('BtnDiagLoss').Add_Click({     Start-UnifiedDiagnostics -TestType 'PacketLoss' })
+    $uWin.FindName('BtnDiagDns').Add_Click({      Start-UnifiedDiagnostics -TestType 'Dns' })
+    $uWin.FindName('BtnDiagDnsBench').Add_Click({ Start-UnifiedDiagnostics -TestType 'DnsBenchmark' })
+    $uWin.FindName('BtnDiagTrace').Add_Click({    Start-UnifiedDiagnostics -TestType 'Traceroute' })
+    $uWin.FindName('BtnDiagCancel').Add_Click({
+        Stop-UnifiedDiagnostics
+        if ($script:dashCtx) {
+            $script:dashCtx.DiagProgress.Visibility = [System.Windows.Visibility]::Collapsed
+            $script:dashCtx.BtnDiagCancel.IsEnabled = $false
+            $script:dashCtx.DiagStatusLbl.Text = 'Diagnostic cancelled.'
+        }
+    })
+    $uWin.FindName('BtnDiagCopy').Add_Click({
+        try {
+            $lines = @("NetSpeedTaskbar Diagnostics ($([DateTime]::Now.ToString('yyyy-MM-dd HH:mm:ss')))", "------------------------------------------------------------")
+            foreach ($r in $script:uDiagResults) { $lines += ("[{0}] {1} ({2}) - {3}" -f $r.Status, $r.Name, $r.ResponseTime, $r.Info) }
+            [System.Windows.Clipboard]::SetText(($lines -join "`r`n"))
+            if ($script:dashCtx) { $script:dashCtx.DiagStatusLbl.Text = 'Diagnostic report copied to clipboard.' }
+        } catch { }
+    })
+
+    # Traffic buttons
+    $script:dashCtx.BtnTrMonth.Add_Click({ if ($script:dashCtx) { $script:dashCtx.TrafficTab = 'Monthly'; & $script:dashRefreshAct $true } })
+    $script:dashCtx.BtnTrToday.Add_Click({ if ($script:dashCtx) { $script:dashCtx.TrafficTab = 'Daily';   & $script:dashRefreshAct $true } })
+    $script:dashCtx.BtnTrDays.Add_Click({  if ($script:dashCtx) { $script:dashCtx.TrafficTab = 'Days';    & $script:dashRefreshAct $true } })
+    $script:dashCtx.TxtTrSearch.Add_TextChanged({ if ($script:dashRefreshAct) { & $script:dashRefreshAct $true } })
+    $uWin.FindName('BtnTrExport').Add_Click({
+        $p = if ($script:dashCtx -and $script:dashCtx.TrafficTab -eq 'Daily') { 'Daily' } else { 'Monthly' }
+        Export-AppUsageCsv $p
+    })
+    $uWin.FindName('BtnTrReset').Add_Click({
+        if (-not $script:dashCtx) { return }
+        $isD = ($script:dashCtx.TrafficTab -eq 'Daily')
+        $ans = [System.Windows.MessageBox]::Show("Reset $(if ($isD) { "today's" } else { "this month's" }) per-app usage?", "NetSpeedTaskbar", [System.Windows.MessageBoxButton]::YesNo, [System.Windows.MessageBoxImage]::Question)
+        if ($ans -eq [System.Windows.MessageBoxResult]::Yes) {
+            if ($isD) { $script:AppUsage.Daily = @{} } else { $script:AppUsage.Monthly = @{} }
+            Save-AppUsage; & $script:dashRefreshAct $true
+        }
+    })
+
+    # Connections buttons
+    $script:dashCtx.BtnConnEstab.Add_Click({ if ($script:dashCtx) { $script:dashCtx.ConnFilter = 'Established'; & $script:dashRefreshAct $true } })
+    $script:dashCtx.BtnConnAll.Add_Click({   if ($script:dashCtx) { $script:dashCtx.ConnFilter = 'All';         & $script:dashRefreshAct $true } })
+    $script:dashCtx.TxtConnSearch.Add_TextChanged({ if ($script:dashRefreshAct) { & $script:dashRefreshAct $true } })
+    $uWin.FindName('BtnConnRefresh').Add_Click({ Start-TcpConnectionsSnapshot })
+
+    # Adapters buttons
+    $uWin.FindName('BtnAdpFlushDns').Add_Click({ Invoke-FlushDnsCache })
+    $script:dashCtx.BtnAdpPubIp.Add_Click({
+        Start-PublicIpLookup $null
+        if ($script:dashCtx) { $script:dashCtx.BtnAdpPubIp.Content = 'Fetching...' }
+        $tPub = New-Object System.Windows.Threading.DispatcherTimer
+        $tPub.Interval = [TimeSpan]::FromMilliseconds(400)
+        $script:adpPubTimer = $tPub
+        $tPub.Add_Tick({
+            if (-not $script:publicIpPs) {
+                if ($script:adpPubTimer) { $script:adpPubTimer.Stop(); $script:adpPubTimer = $null }
+                if ($script:dashCtx) {
+                    $script:dashCtx.BtnAdpPubIp.Content = 'Fetch Public IP'
+                    if ($script:dashCtx.ActivePage -eq 'Adapters') { & $script:dashRefreshAct $true }
+                }
+            }
+        })
+        $tPub.Start()
+    })
+
+    # Events buttons
+    $script:dashCtx.BtnEvAll.Add_Click({  if ($script:dashCtx) { $script:dashCtx.EventFilter = 'All';     & $script:dashRefreshAct $true } })
+    $script:dashCtx.BtnEvErr.Add_Click({  if ($script:dashCtx) { $script:dashCtx.EventFilter = 'Error';   & $script:dashRefreshAct $true } })
+    $script:dashCtx.BtnEvWarn.Add_Click({ if ($script:dashCtx) { $script:dashCtx.EventFilter = 'Warning'; & $script:dashRefreshAct $true } })
+    $script:dashCtx.BtnEvInfo.Add_Click({ if ($script:dashCtx) { $script:dashCtx.EventFilter = 'Info';    & $script:dashRefreshAct $true } })
+    $uWin.FindName('BtnEvClear').Add_Click({ $script:networkEventLog.Clear(); if ($script:dashRefreshAct) { & $script:dashRefreshAct $true } })
+
+    # Alerts Save & Test
+    $uWin.FindName('BtnAlSave').Add_Click({
+        $ctx = $script:dashCtx; if (-not $ctx) { return }
+        $pV = 150; $lV = 5.0; $sV = 1.0; $dV = 30; $cV = 60
+        if ([int]::TryParse($ctx.AlTxtPing.Text.Trim(), [ref]$pV) -and $pV -ge 10) { $script:Config.AlertPingThresholdMs = $pV }
+        if ([double]::TryParse($ctx.AlTxtLoss.Text.Trim(), [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$lV) -and $lV -gt 0) { $script:Config.AlertLossThresholdPct = $lV }
+        if ([double]::TryParse($ctx.AlTxtSpeed.Text.Trim(), [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$sV) -and $sV -gt 0) { $script:Config.AlertLowSpeedThresholdMbps = $sV }
+        if ([int]::TryParse($ctx.AlTxtDisc.Text.Trim(), [ref]$dV) -and $dV -ge 5) { $script:Config.AlertDisconnectSeconds = $dV }
+        if ([int]::TryParse($ctx.AlTxtCool.Text.Trim(), [ref]$cV) -and $cV -ge 10) { $script:Config.AlertCooldownSeconds = $cV }
+        $script:Config.AlertPingEnabled        = [bool]$ctx.AlChkPing.IsChecked
+        $script:Config.AlertLossEnabled        = [bool]$ctx.AlChkLoss.IsChecked
+        $script:Config.AlertLowSpeedEnabled    = [bool]$ctx.AlChkSpeed.IsChecked
+        $script:Config.AlertLowSpeedActiveOnly = [bool]$ctx.AlChkSpeedAct.IsChecked
+        $script:Config.AlertDisconnectEnabled  = [bool]$ctx.AlChkDisc.IsChecked
+        $script:Config.HealthAlertEnabled      = [bool]$ctx.AlChkHealth.IsChecked
+        $script:Config.DataCapPeriod           = if ($ctx.AlCmbCapPeriod.SelectedIndex -eq 1) { 'Daily' } else { 'Monthly' }
+        $capIn = $ctx.AlTxtCap.Text.Trim()
+        if ($capIn -match '^(?i)\s*([0-9]+(?:\.[0-9]+)?)\s*(mb|gb)?\s*$') {
+            $cn = [double]$Matches[1]; $cu = if ($Matches[2]) { $Matches[2].ToUpper() } else { 'GB' }
+            Set-DataCapSetting $(if ($cn -le 0) { 0 } else { $cn }) $cu
+        }
+        Save-Config
+        if ($script:updateSmartAlertsMenuAction) { & $script:updateSmartAlertsMenuAction }
+        $ctx.AlSavedLbl.Text = "Saved at $([DateTime]::Now.ToString('HH:mm:ss'))"
+    })
+    $uWin.FindName('BtnAlTest').Add_Click({
+        $script:smartAlertState.LastFired.Remove('TestAlert')
+        [void](Invoke-SmartAlertFire 'TestAlert' 'Smart Alert Test' 'Notifications are working! Your alert rules are active.' 'Info')
+    })
+
+    # Settings Apply / Snap / Reset
+    $uWin.FindName('BtnSetApply').Add_Click({
+        $ctx = $script:dashCtx; if (-not $ctx) { return }
+        if ($ctx.SetCmbTheme.SelectedItem)   { Set-ThemeColors ([string]$ctx.SetCmbTheme.SelectedItem.Tag) }
+        if ($ctx.SetCmbLayout.SelectedItem)  { Set-LayoutMode ([string]$ctx.SetCmbLayout.SelectedItem.Tag) }
+        if ($ctx.SetCmbSize.SelectedItem)    { Set-FontSizePreset ([string]$ctx.SetCmbSize.SelectedItem.Tag) }
+        if ($ctx.SetCmbOpacity.SelectedItem) { Set-WidgetOpacity ([double]$ctx.SetCmbOpacity.SelectedItem.Tag) }
+        if ($ctx.SetCmbRate.SelectedItem) {
+            $script:Config.IntervalMs = [int]$ctx.SetCmbRate.SelectedItem.Tag
+            $timer.Interval = [TimeSpan]::FromMilliseconds($script:Config.IntervalMs)
+        }
+        if ($ctx.SetCmbUnit.SelectedItem) { $script:Config.SpeedUnit = [string]$ctx.SetCmbUnit.SelectedItem.Tag }
+        if (-not [string]::IsNullOrWhiteSpace($ctx.SetTxtPingTarget.Text)) {
+            $script:Config.PingTarget = $ctx.SetTxtPingTarget.Text.Trim()
+            $script:currentPing = $null
+        }
+        $script:Config.HealthMonitorEnabled        = [bool]$ctx.SetChkHealth.IsChecked
+        $script:Config.PacketLossMonitoringEnabled = [bool]$ctx.SetChkLossMon.IsChecked
+        $script:Config.Locked                      = [bool]$ctx.SetChkLock.IsChecked
+        $script:Config.AutoDockToTray              = [bool]$ctx.SetChkAutoDock.IsChecked
+        $script:Config.AutoHideFullscreen          = [bool]$ctx.SetChkAutoHideFs.IsChecked
+        if ($menuLock)       { $menuLock.IsChecked = $script:Config.Locked }
+        if ($menuAutoDock)   { $menuAutoDock.IsChecked = $script:Config.AutoDockToTray }
+        if ($menuAutoHideFs) { $menuAutoHideFs.IsChecked = $script:Config.AutoHideFullscreen }
+
+        # Sync startup registry
+        $wantStart = [bool]$ctx.SetChkStartup.IsChecked
+        if ($wantStart -ne (Test-StartupEnabled)) {
+            $menuStartup.IsChecked = $wantStart
+            if ($wantStart) {
+                $exe = Join-Path $script:ScriptDir 'NetSpeedTaskbar.exe'
+                $cmd = if (Test-Path $exe) { "`"$exe`"" } else { "powershell.exe -WindowStyle Hidden -NoProfile -ExecutionPolicy Bypass -Sta -File `"$($script:ScriptPath)`"" }
+                Set-ItemProperty -Path $runKeyPath -Name $runKeyName -Value $cmd -Force
+            } else {
+                Remove-ItemProperty -Path $runKeyPath -Name $runKeyName -ErrorAction SilentlyContinue
+            }
+        }
+        Set-ClickThroughMode ([bool]$ctx.SetChkClickThru.IsChecked) $false
+        Set-TrayIconVisible ([bool]$ctx.SetChkTrayIcon.IsChecked) $false
+        Set-TaskbarWidgetVisible ([bool]$ctx.SetChkShowWidget.IsChecked) $false
+        Set-MiniDashboardVisible ([bool]$ctx.SetChkMiniDash.IsChecked) $false
+        if ($script:Config.AutoDockToTray) { Update-SmartAutoDock $true }
+        Save-Config
+        $ctx.SetSavedLbl.Text = "Settings applied at $([DateTime]::Now.ToString('HH:mm:ss'))"
+    })
+    $uWin.FindName('BtnSetSnap').Add_Click({ Snap-ToPrimaryTaskbar })
+    $uWin.FindName('BtnSetReset').Add_Click({
+        $menuReset.RaiseEvent((New-Object System.Windows.RoutedEventArgs([System.Windows.Controls.MenuItem]::ClickEvent)))
+        if ($script:dashPopulateFormsAct) { & $script:dashPopulateFormsAct }
+    })
+
+    # About buttons
+    $uWin.FindName('BtnAbOpenCfg').Add_Click({ try { Start-Process explorer.exe $configDir } catch { } })
+    $uWin.FindName('BtnAbGitHub').Add_Click({ try { Start-Process 'https://github.com/Kgaphola45/NetSpeed' } catch { } })
+
+    $uWin.Add_Closed({
+        Stop-UnifiedDiagnostics
+        if ($script:tcpConnTimer) { try { $script:tcpConnTimer.Stop() } catch { }; $script:tcpConnTimer = $null }
+        if ($script:tcpConnPs)    { try { $script:tcpConnPs.Dispose() } catch { }; $script:tcpConnPs = $null }
+        $script:dashWindow     = $null
+        $script:dashCtx        = $null
+        $script:dashRefreshAct = $null
+    })
+
+    $uWin.Show()
+    & $script:dashSwitchPageAct $targetPage
+    if ($DiagTest) { Start-UnifiedDiagnostics -TestType $DiagTest -CustomTarget $DiagTarget }
+}
+
+# Route ALL existing window entry points into the single Unified Main Application Window
+function Show-SmartAlertsWindow { Show-UnifiedDashboardWindow -Page 'Alerts' }
+function Show-AdvancedAnalyticsWindow([string]$initialTab = 'Bandwidth') {
+    if ($initialTab -eq 'Events') { Show-UnifiedDashboardWindow -Page 'Events' }
+    else { Show-UnifiedDashboardWindow -Page 'Traffic' }
+}
+function Show-AppUsageHistoryWindow([string]$initialTab = 'Monthly') { Show-UnifiedDashboardWindow -Page 'Traffic' }
+function Show-NetworkDiagnosticsWindow {
+    param([string]$TestType = 'Full', [string]$CustomTarget = '')
+    Show-UnifiedDashboardWindow -Page 'Diagnostics' -DiagTest $TestType -DiagTarget $CustomTarget
+}
+function Show-AboutWindow { Show-UnifiedDashboardWindow -Page 'About' }
+
+# ------------------------------------------------------------------------------
 # 9f. Professional Structured Context Menu Assembly (Preserves All Existing Features)
 # ------------------------------------------------------------------------------
 # Detach all previously added items so every submenu can be cleanly re-parented
