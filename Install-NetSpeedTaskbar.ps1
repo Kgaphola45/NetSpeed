@@ -89,7 +89,13 @@ $processes = Get-CimInstance Win32_Process | Where-Object {
 foreach ($p in $processes) {
     Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
 }
-Start-Sleep -Milliseconds 400
+Get-Process -Name 'NetSpeedTaskbar' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+$waitTries = 0
+while ((Get-Process -Name 'NetSpeedTaskbar' -ErrorAction SilentlyContinue) -and $waitTries -lt 15) {
+    Start-Sleep -Milliseconds 250
+    $waitTries++
+}
+Start-Sleep -Milliseconds 300
 
 # 2. Copy only static, pre-signed distributable files (no dynamic script generation, no Unblock-File)
 if (-not $Quiet) { Write-Host "[3/5] Copying application files..." -ForegroundColor Yellow }
