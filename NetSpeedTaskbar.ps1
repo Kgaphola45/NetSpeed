@@ -4989,72 +4989,86 @@ function Show-AdvancedAnalyticsWindow([string]$initialTab = 'Bandwidth') {
     $aWin = [System.Windows.Markup.XamlReader]::Load($aReader)
     $script:analyticsWindow = $aWin
 
-    $anaSubtitle     = $aWin.FindName('AnaSubtitle')
-    $btnAnaBw        = $aWin.FindName('BtnAnaBw')
-    $btnAnaLat       = $aWin.FindName('BtnAnaLat')
-    $btnAnaApps      = $aWin.FindName('BtnAnaApps')
-    $btnAnaEvents    = $aWin.FindName('BtnAnaEvents')
-    $kpi1T           = $aWin.FindName('AnaKpi1Title'); $kpi1V = $aWin.FindName('AnaKpi1Val'); $kpi1S = $aWin.FindName('AnaKpi1Sub')
-    $kpi2T           = $aWin.FindName('AnaKpi2Title'); $kpi2V = $aWin.FindName('AnaKpi2Val'); $kpi2S = $aWin.FindName('AnaKpi2Sub')
-    $kpi3T           = $aWin.FindName('AnaKpi3Title'); $kpi3V = $aWin.FindName('AnaKpi3Val'); $kpi3S = $aWin.FindName('AnaKpi3Sub')
-    $kpi4T           = $aWin.FindName('AnaKpi4Title'); $kpi4V = $aWin.FindName('AnaKpi4Val'); $kpi4S = $aWin.FindName('AnaKpi4Sub')
-    $panelBw         = $aWin.FindName('PanelAnaBw')
-    $panelLat        = $aWin.FindName('PanelAnaLat')
-    $panelApps       = $aWin.FindName('PanelAnaApps')
-    $panelEvents     = $aWin.FindName('PanelAnaEvents')
-    $bwCanvas        = $aWin.FindName('AnaBwCanvas')
-    $bwDownArea      = $aWin.FindName('AnaBwDownArea')
-    $bwUpArea        = $aWin.FindName('AnaBwUpArea')
-    $bwDownLine      = $aWin.FindName('AnaBwDownLine')
-    $bwUpLine        = $aWin.FindName('AnaBwUpLine')
-    $bwScaleLbl      = $aWin.FindName('AnaBwScaleLbl')
-    $bwSamplesLbl    = $aWin.FindName('AnaBwSamplesLbl')
-    $latCanvas       = $aWin.FindName('AnaLatCanvas')
-    $latArea         = $aWin.FindName('AnaLatArea')
-    $latLine         = $aWin.FindName('AnaLatLine')
-    $lossLine        = $aWin.FindName('AnaLossLine')
-    $latScaleLbl     = $aWin.FindName('AnaLatScaleLbl')
-    $latMetaLbl      = $aWin.FindName('AnaLatMetaLbl')
-    $latDnsLbl       = $aWin.FindName('AnaLatDnsLbl')
-    $btnAppsMonth    = $aWin.FindName('BtnAnaAppsMonth')
-    $btnAppsToday    = $aWin.FindName('BtnAnaAppsToday')
-    $btnOpenFullApps = $aWin.FindName('BtnAnaOpenFullApps')
-    $anaAppsList     = $aWin.FindName('AnaAppsList')
-    $btnEvtAll       = $aWin.FindName('BtnEvtAll')
-    $btnEvtErr       = $aWin.FindName('BtnEvtErr')
-    $btnEvtWarn      = $aWin.FindName('BtnEvtWarn')
-    $btnEvtInfo      = $aWin.FindName('BtnEvtInfo')
-    $btnEvtClear     = $aWin.FindName('BtnEvtClear')
-    $evtTimeline     = $aWin.FindName('AnaEvtTimelineCanvas')
-    $anaEventsList   = $aWin.FindName('AnaEventsList')
-    $btnToggleMini   = $aWin.FindName('BtnAnaToggleMini')
-    $btnAnaAlerts    = $aWin.FindName('BtnAnaAlerts')
-    $btnAnaClose     = $aWin.FindName('BtnAnaClose')
-
-    $aState = @{
-        Tab       = if ($initialTab -in 'Bandwidth','Latency','Apps','Events') { $initialTab } else { 'Bandwidth' }
-        AppPeriod = 'Monthly'
-        EvtFilter = 'All'
+    $script:anaCtx = @{
+        Win             = $aWin
+        Tab             = if ($initialTab -in 'Bandwidth','Latency','Apps','Events') { $initialTab } else { 'Bandwidth' }
+        AppPeriod       = 'Monthly'
+        EvtFilter       = 'All'
+        Subtitle        = $aWin.FindName('AnaSubtitle')
+        BtnBw           = $aWin.FindName('BtnAnaBw')
+        BtnLat          = $aWin.FindName('BtnAnaLat')
+        BtnApps         = $aWin.FindName('BtnAnaApps')
+        BtnEvents       = $aWin.FindName('BtnAnaEvents')
+        Kpi1T           = $aWin.FindName('AnaKpi1Title'); Kpi1V = $aWin.FindName('AnaKpi1Val'); Kpi1S = $aWin.FindName('AnaKpi1Sub')
+        Kpi2T           = $aWin.FindName('AnaKpi2Title'); Kpi2V = $aWin.FindName('AnaKpi2Val'); Kpi2S = $aWin.FindName('AnaKpi2Sub')
+        Kpi3T           = $aWin.FindName('AnaKpi3Title'); Kpi3V = $aWin.FindName('AnaKpi3Val'); Kpi3S = $aWin.FindName('AnaKpi3Sub')
+        Kpi4T           = $aWin.FindName('AnaKpi4Title'); Kpi4V = $aWin.FindName('AnaKpi4Val'); Kpi4S = $aWin.FindName('AnaKpi4Sub')
+        PanelBw         = $aWin.FindName('PanelAnaBw')
+        PanelLat        = $aWin.FindName('PanelAnaLat')
+        PanelApps       = $aWin.FindName('PanelAnaApps')
+        PanelEvents     = $aWin.FindName('PanelAnaEvents')
+        BwCanvas        = $aWin.FindName('AnaBwCanvas')
+        BwDownArea      = $aWin.FindName('AnaBwDownArea')
+        BwUpArea        = $aWin.FindName('AnaBwUpArea')
+        BwDownLine      = $aWin.FindName('AnaBwDownLine')
+        BwUpLine        = $aWin.FindName('AnaBwUpLine')
+        BwScaleLbl      = $aWin.FindName('AnaBwScaleLbl')
+        BwSamplesLbl    = $aWin.FindName('AnaBwSamplesLbl')
+        LatCanvas       = $aWin.FindName('AnaLatCanvas')
+        LatArea         = $aWin.FindName('AnaLatArea')
+        LatLine         = $aWin.FindName('AnaLatLine')
+        LossLine        = $aWin.FindName('AnaLossLine')
+        LatScaleLbl     = $aWin.FindName('AnaLatScaleLbl')
+        LatMetaLbl      = $aWin.FindName('AnaLatMetaLbl')
+        LatDnsLbl       = $aWin.FindName('AnaLatDnsLbl')
+        BtnAppsMonth    = $aWin.FindName('BtnAnaAppsMonth')
+        BtnAppsToday    = $aWin.FindName('BtnAnaAppsToday')
+        BtnOpenFullApps = $aWin.FindName('BtnAnaOpenFullApps')
+        AnaAppsList     = $aWin.FindName('AnaAppsList')
+        BtnEvtAll       = $aWin.FindName('BtnEvtAll')
+        BtnEvtErr       = $aWin.FindName('BtnEvtErr')
+        BtnEvtWarn      = $aWin.FindName('BtnEvtWarn')
+        BtnEvtInfo      = $aWin.FindName('BtnEvtInfo')
+        BtnEvtClear     = $aWin.FindName('BtnEvtClear')
+        EvtTimeline     = $aWin.FindName('AnaEvtTimelineCanvas')
+        AnaEventsList   = $aWin.FindName('AnaEventsList')
+        BtnToggleMini   = $aWin.FindName('BtnAnaToggleMini')
+        BtnAnaAlerts    = $aWin.FindName('BtnAnaAlerts')
+        BtnAnaClose     = $aWin.FindName('BtnAnaClose')
     }
 
-    $bActBg  = $brushConverter.ConvertFromString('#2B4C7E')
-    $bActBd  = $brushConverter.ConvertFromString('#60CDFF')
-    $bIdleBg = $brushConverter.ConvertFromString('#242424')
-    $bIdleBd = $brushConverter.ConvertFromString('#2AFFFFFF')
-    $bWhite  = $brushConverter.ConvertFromString('#FFFFFF')
-    $bMuted  = $brushConverter.ConvertFromString('#B2C4D4')
-    $bMint   = $brushConverter.ConvertFromString('#38E1B0')
-    $bAmber  = $brushConverter.ConvertFromString('#FFA447')
-    $bBlue   = $brushConverter.ConvertFromString('#60CDFF')
-    $bRed    = $brushConverter.ConvertFromString('#FF6B7A')
-    $bRedBar = $brushConverter.ConvertFromString('#FF4D4D')
-    $bCardBg = $brushConverter.ConvertFromString('#262626')
-    $bTrack  = $brushConverter.ConvertFromString('#26FFFFFF')
-    $arrowD  = [char]0x2193
-    $arrowU  = [char]0x2191
+    $script:analyticsRefreshAct = {
+        $ctx = $script:anaCtx
+        if (-not $ctx -or -not $ctx.Win -or -not $ctx.Win.IsLoaded) { return }
 
-    $renderAnalytics = {
-        if (-not $aWin -or -not $aWin.IsLoaded) { return }
+        $anaSubtitle   = $ctx.Subtitle
+        $btnAnaBw      = $ctx.BtnBw; $btnAnaLat = $ctx.BtnLat; $btnAnaApps = $ctx.BtnApps; $btnAnaEvents = $ctx.BtnEvents
+        $kpi1T = $ctx.Kpi1T; $kpi1V = $ctx.Kpi1V; $kpi1S = $ctx.Kpi1S
+        $kpi2T = $ctx.Kpi2T; $kpi2V = $ctx.Kpi2V; $kpi2S = $ctx.Kpi2S
+        $kpi3T = $ctx.Kpi3T; $kpi3V = $ctx.Kpi3V; $kpi3S = $ctx.Kpi3S
+        $kpi4T = $ctx.Kpi4T; $kpi4V = $ctx.Kpi4V; $kpi4S = $ctx.Kpi4S
+        $panelBw = $ctx.PanelBw; $panelLat = $ctx.PanelLat; $panelApps = $ctx.PanelApps; $panelEvents = $ctx.PanelEvents
+        $bwCanvas = $ctx.BwCanvas; $bwDownArea = $ctx.BwDownArea; $bwUpArea = $ctx.BwUpArea; $bwDownLine = $ctx.BwDownLine; $bwUpLine = $ctx.BwUpLine; $bwScaleLbl = $ctx.BwScaleLbl; $bwSamplesLbl = $ctx.BwSamplesLbl
+        $latCanvas = $ctx.LatCanvas; $latArea = $ctx.LatArea; $latLine = $ctx.LatLine; $lossLine = $ctx.LossLine; $latScaleLbl = $ctx.LatScaleLbl; $latMetaLbl = $ctx.LatMetaLbl; $latDnsLbl = $ctx.LatDnsLbl
+        $btnAppsMonth = $ctx.BtnAppsMonth; $btnAppsToday = $ctx.BtnAppsToday; $anaAppsList = $ctx.AnaAppsList
+        $btnEvtAll = $ctx.BtnEvtAll; $btnEvtErr = $ctx.BtnEvtErr; $btnEvtWarn = $ctx.BtnEvtWarn; $btnEvtInfo = $ctx.BtnEvtInfo; $evtTimeline = $ctx.EvtTimeline; $anaEventsList = $ctx.AnaEventsList
+        $aState = $ctx
+
+        $bActBg  = $brushConverter.ConvertFromString('#2B4C7E')
+        $bActBd  = $brushConverter.ConvertFromString('#60CDFF')
+        $bIdleBg = $brushConverter.ConvertFromString('#242424')
+        $bIdleBd = $brushConverter.ConvertFromString('#2AFFFFFF')
+        $bWhite  = $brushConverter.ConvertFromString('#FFFFFF')
+        $bMuted  = $brushConverter.ConvertFromString('#B2C4D4')
+        $bMint   = $brushConverter.ConvertFromString('#38E1B0')
+        $bAmber  = $brushConverter.ConvertFromString('#FFA447')
+        $bBlue   = $brushConverter.ConvertFromString('#60CDFF')
+        $bRed    = $brushConverter.ConvertFromString('#FF6B7A')
+        $bRedBar = $brushConverter.ConvertFromString('#FF4D4D')
+        $bCardBg = $brushConverter.ConvertFromString('#262626')
+        $bTrack  = $brushConverter.ConvertFromString('#26FFFFFF')
+        $arrowD  = [char]0x2193
+        $arrowU  = [char]0x2191
 
         foreach ($tb in @(
             @{ B = $btnAnaBw;     K = 'Bandwidth'; P = $panelBw },
@@ -5254,31 +5268,30 @@ function Show-AdvancedAnalyticsWindow([string]$initialTab = 'Bandwidth') {
         }
     }
 
-    $script:analyticsRefreshAct = $renderAnalytics
-
-    $btnAnaBw.Add_Click({     $aState.Tab = 'Bandwidth'; & $renderAnalytics })
-    $btnAnaLat.Add_Click({    $aState.Tab = 'Latency';   & $renderAnalytics })
-    $btnAnaApps.Add_Click({   $aState.Tab = 'Apps';      & $renderAnalytics })
-    $btnAnaEvents.Add_Click({ $aState.Tab = 'Events';    & $renderAnalytics })
-    $btnAppsMonth.Add_Click({ $aState.AppPeriod = 'Monthly'; & $renderAnalytics })
-    $btnAppsToday.Add_Click({ $aState.AppPeriod = 'Daily';   & $renderAnalytics })
-    $btnOpenFullApps.Add_Click({ Show-AppUsageHistoryWindow $aState.AppPeriod })
-    $btnEvtAll.Add_Click({  $aState.EvtFilter = 'All';     & $renderAnalytics })
-    $btnEvtErr.Add_Click({  $aState.EvtFilter = 'Error';   & $renderAnalytics })
-    $btnEvtWarn.Add_Click({ $aState.EvtFilter = 'Warning'; & $renderAnalytics })
-    $btnEvtInfo.Add_Click({ $aState.EvtFilter = 'Info';    & $renderAnalytics })
-    $btnEvtClear.Add_Click({ $script:networkEventLog.Clear(); & $renderAnalytics })
-    $btnToggleMini.Add_Click({ Set-MiniDashboardVisible (-not [bool]$script:Config.ShowMiniDashboard) $true })
-    $btnAnaAlerts.Add_Click({ Show-SmartAlertsWindow })
-    $btnAnaClose.Add_Click({ $aWin.Close() })
-    $aWin.Add_SizeChanged({ & $renderAnalytics })
+    $script:anaCtx.BtnBw.Add_Click({     if ($script:anaCtx) { $script:anaCtx.Tab = 'Bandwidth'; & $script:analyticsRefreshAct } })
+    $script:anaCtx.BtnLat.Add_Click({    if ($script:anaCtx) { $script:anaCtx.Tab = 'Latency';   & $script:analyticsRefreshAct } })
+    $script:anaCtx.BtnApps.Add_Click({   if ($script:anaCtx) { $script:anaCtx.Tab = 'Apps';      & $script:analyticsRefreshAct } })
+    $script:anaCtx.BtnEvents.Add_Click({ if ($script:anaCtx) { $script:anaCtx.Tab = 'Events';    & $script:analyticsRefreshAct } })
+    $script:anaCtx.BtnAppsMonth.Add_Click({ if ($script:anaCtx) { $script:anaCtx.AppPeriod = 'Monthly'; & $script:analyticsRefreshAct } })
+    $script:anaCtx.BtnAppsToday.Add_Click({ if ($script:anaCtx) { $script:anaCtx.AppPeriod = 'Daily';   & $script:analyticsRefreshAct } })
+    $script:anaCtx.BtnOpenFullApps.Add_Click({ if ($script:anaCtx) { Show-AppUsageHistoryWindow $script:anaCtx.AppPeriod } })
+    $script:anaCtx.BtnEvtAll.Add_Click({  if ($script:anaCtx) { $script:anaCtx.EvtFilter = 'All';     & $script:analyticsRefreshAct } })
+    $script:anaCtx.BtnEvtErr.Add_Click({  if ($script:anaCtx) { $script:anaCtx.EvtFilter = 'Error';   & $script:analyticsRefreshAct } })
+    $script:anaCtx.BtnEvtWarn.Add_Click({ if ($script:anaCtx) { $script:anaCtx.EvtFilter = 'Warning'; & $script:analyticsRefreshAct } })
+    $script:anaCtx.BtnEvtInfo.Add_Click({ if ($script:anaCtx) { $script:anaCtx.EvtFilter = 'Info';    & $script:analyticsRefreshAct } })
+    $script:anaCtx.BtnEvtClear.Add_Click({ $script:networkEventLog.Clear(); if ($script:analyticsRefreshAct) { & $script:analyticsRefreshAct } })
+    $script:anaCtx.BtnToggleMini.Add_Click({ Set-MiniDashboardVisible (-not [bool]$script:Config.ShowMiniDashboard) $true })
+    $script:anaCtx.BtnAnaAlerts.Add_Click({ Show-SmartAlertsWindow })
+    $script:anaCtx.BtnAnaClose.Add_Click({ if ($script:anaCtx -and $script:anaCtx.Win) { $script:anaCtx.Win.Close() } })
+    $aWin.Add_SizeChanged({ if ($script:analyticsRefreshAct) { & $script:analyticsRefreshAct } })
     $aWin.Add_Closed({
         $script:analyticsWindow     = $null
         $script:analyticsRefreshAct = $null
+        $script:anaCtx              = $null
     })
 
     $aWin.Show()
-    & $renderAnalytics
+    & $script:analyticsRefreshAct
 }
 
 # Right-Click Menu Entries for Floating Mini Dashboard & Advanced Analytics
@@ -6213,56 +6226,82 @@ function Show-AppUsageHistoryWindow([string]$initialTab = 'Monthly') {
     $hWin = [System.Windows.Markup.XamlReader]::Load($hReader)
     $script:appHistoryWindow = $hWin
 
-    $histSubtitle      = $hWin.FindName('HistSubtitle')
-    $btnTabToday       = $hWin.FindName('BtnTabToday')
-    $btnTabMonth       = $hWin.FindName('BtnTabMonth')
-    $btnTabDays        = $hWin.FindName('BtnTabDays')
-    $kpiTotal          = $hWin.FindName('KpiTotal')
-    $kpiCapNote        = $hWin.FindName('KpiCapNote')
-    $kpiDown           = $hWin.FindName('KpiDown')
-    $kpiDownPct        = $hWin.FindName('KpiDownPct')
-    $kpiUp             = $hWin.FindName('KpiUp')
-    $kpiUpPct          = $hWin.FindName('KpiUpPct')
-    $kpiTopApp         = $hWin.FindName('KpiTopApp')
-    $kpiTopVal         = $hWin.FindName('KpiTopVal')
-    $btnBackToDays     = $hWin.FindName('BtnBackToDays')
-    $txtSearch         = $hWin.FindName('TxtSearch')
-    $searchPlaceholder = $hWin.FindName('SearchPlaceholder')
-    $sortPanel         = $hWin.FindName('SortPanel')
-    $btnSortTotal      = $hWin.FindName('BtnSortTotal')
-    $btnSortDown       = $hWin.FindName('BtnSortDown')
-    $btnSortUp         = $hWin.FindName('BtnSortUp')
-    $lblRowCount       = $hWin.FindName('LblRowCount')
-    $usageListPanel    = $hWin.FindName('UsageListPanel')
-    $btnExportCsv      = $hWin.FindName('BtnExportCsv')
-    $btnResetPeriod    = $hWin.FindName('BtnResetPeriod')
-    $btnRefreshHist    = $hWin.FindName('BtnRefreshHist')
-    $btnCloseHist      = $hWin.FindName('BtnCloseHist')
-
-    $state = @{
-        Tab         = if ($initialTab -in 'Daily','Monthly','Days') { $initialTab } else { 'Monthly' }
-        SortBy      = 'Total'
-        SelectedDay = $null
+    $script:histCtx = @{
+        Win               = $hWin
+        Tab               = if ($initialTab -in 'Daily','Monthly','Days') { $initialTab } else { 'Monthly' }
+        SortBy            = 'Total'
+        SelectedDay       = $null
+        HistSubtitle      = $hWin.FindName('HistSubtitle')
+        BtnTabToday       = $hWin.FindName('BtnTabToday')
+        BtnTabMonth       = $hWin.FindName('BtnTabMonth')
+        BtnTabDays        = $hWin.FindName('BtnTabDays')
+        KpiTotal          = $hWin.FindName('KpiTotal')
+        KpiCapNote        = $hWin.FindName('KpiCapNote')
+        KpiDown           = $hWin.FindName('KpiDown')
+        KpiDownPct        = $hWin.FindName('KpiDownPct')
+        KpiUp             = $hWin.FindName('KpiUp')
+        KpiUpPct          = $hWin.FindName('KpiUpPct')
+        KpiTopApp         = $hWin.FindName('KpiTopApp')
+        KpiTopVal         = $hWin.FindName('KpiTopVal')
+        BtnBackToDays     = $hWin.FindName('BtnBackToDays')
+        TxtSearch         = $hWin.FindName('TxtSearch')
+        SearchPlaceholder = $hWin.FindName('SearchPlaceholder')
+        SortPanel         = $hWin.FindName('SortPanel')
+        BtnSortTotal      = $hWin.FindName('BtnSortTotal')
+        BtnSortDown       = $hWin.FindName('BtnSortDown')
+        BtnSortUp         = $hWin.FindName('BtnSortUp')
+        LblRowCount       = $hWin.FindName('LblRowCount')
+        UsageListPanel    = $hWin.FindName('UsageListPanel')
+        BtnExportCsv      = $hWin.FindName('BtnExportCsv')
+        BtnResetPeriod    = $hWin.FindName('BtnResetPeriod')
+        BtnRefreshHist    = $hWin.FindName('BtnRefreshHist')
+        BtnCloseHist      = $hWin.FindName('BtnCloseHist')
     }
 
-    $bActiveBg   = $brushConverter.ConvertFromString('#2B4C7E')
-    $bActiveBd   = $brushConverter.ConvertFromString('#60CDFF')
-    $bIdleBg     = $brushConverter.ConvertFromString('#252525')
-    $bIdleBd     = $brushConverter.ConvertFromString('#2EFFFFFF')
-    $bCardBg     = $brushConverter.ConvertFromString('#242424')
-    $bCardBd     = $brushConverter.ConvertFromString('#1CFFFFFF')
-    $bTrackBg    = $brushConverter.ConvertFromString('#26FFFFFF')
-    $bDownBrush  = $brushConverter.ConvertFromString('#38E1B0')
-    $bUpBrush    = $brushConverter.ConvertFromString('#FFA447')
-    $bWhite      = $brushConverter.ConvertFromString('#FFFFFF')
-    $bMuted      = $brushConverter.ConvertFromString('#8FA3B8')
-    $bSubtle     = $brushConverter.ConvertFromString('#6C7F94')
-    $bAccent     = $brushConverter.ConvertFromString('#60CDFF')
-    $arrowDown   = [char]0x2193
-    $arrowUp     = [char]0x2191
-
-    $renderView = {
+    $script:appHistoryRefreshAction = {
+        $ctx = $script:histCtx
+        if (-not $ctx -or -not $ctx.Win -or -not $ctx.Win.IsLoaded) { return }
         Ensure-AppUsageRollover
+
+        $state             = $ctx
+        $histSubtitle      = $ctx.HistSubtitle
+        $btnTabToday       = $ctx.BtnTabToday
+        $btnTabMonth       = $ctx.BtnTabMonth
+        $btnTabDays        = $ctx.BtnTabDays
+        $kpiTotal          = $ctx.KpiTotal
+        $kpiCapNote        = $ctx.KpiCapNote
+        $kpiDown           = $ctx.KpiDown
+        $kpiDownPct        = $ctx.KpiDownPct
+        $kpiUp             = $ctx.KpiUp
+        $kpiUpPct          = $ctx.KpiUpPct
+        $kpiTopApp         = $ctx.KpiTopApp
+        $kpiTopVal         = $ctx.KpiTopVal
+        $btnBackToDays     = $ctx.BtnBackToDays
+        $txtSearch         = $ctx.TxtSearch
+        $searchPlaceholder = $ctx.SearchPlaceholder
+        $sortPanel         = $ctx.SortPanel
+        $btnSortTotal      = $ctx.BtnSortTotal
+        $btnSortDown       = $ctx.BtnSortDown
+        $btnSortUp         = $ctx.BtnSortUp
+        $lblRowCount       = $ctx.LblRowCount
+        $usageListPanel    = $ctx.UsageListPanel
+        $btnResetPeriod    = $ctx.BtnResetPeriod
+
+        $bActiveBg   = $brushConverter.ConvertFromString('#2B4C7E')
+        $bActiveBd   = $brushConverter.ConvertFromString('#60CDFF')
+        $bIdleBg     = $brushConverter.ConvertFromString('#252525')
+        $bIdleBd     = $brushConverter.ConvertFromString('#2EFFFFFF')
+        $bCardBg     = $brushConverter.ConvertFromString('#242424')
+        $bCardBd     = $brushConverter.ConvertFromString('#1CFFFFFF')
+        $bTrackBg    = $brushConverter.ConvertFromString('#26FFFFFF')
+        $bDownBrush  = $brushConverter.ConvertFromString('#38E1B0')
+        $bUpBrush    = $brushConverter.ConvertFromString('#FFA447')
+        $bWhite      = $brushConverter.ConvertFromString('#FFFFFF')
+        $bMuted      = $brushConverter.ConvertFromString('#8FA3B8')
+        $bSubtle     = $brushConverter.ConvertFromString('#6C7F94')
+        $bAccent     = $brushConverter.ConvertFromString('#60CDFF')
+        $arrowDown   = [char]0x2193
+        $arrowUp     = [char]0x2191
 
         # Style active tab buttons
         foreach ($pair in @(
