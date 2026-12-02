@@ -362,9 +362,34 @@ data cap:
   * Windows Network Settings
   * Network Connections (ncpa.cpl)
   * Snap to Taskbar
-- Windows 11 Dark Context Menu:
-  Right-click anywhere on the widget for quick access to all settings, with
-  custom dark styling, rounded corners, checkmarks, and auto-dismiss behavior.
+- Windows 11 Dark Professional Context Menu (Structured Hierarchy):
+  Right-click the taskbar widget (or System Tray Icon) for a compact, logically
+  grouped Fluent Dark menu featuring:
+  * NetSpeedTaskbar Live Header (connection status, quality score, live ↓/↑).
+  * Network Diagnostics: Asynchronous on-demand Internet Connection Test,
+    Gateway Ping Test, Internet Latency Test, Packet Loss Test (10 packets),
+    DNS Resolution Test, native hop-by-hop Traceroute, 6-step Run Full Network
+    Diagnostics (with colour-coded Green/Amber/Red/Gray status cards, cancel,
+    and Copy Report), and Internet Health Monitor.
+  * Traffic & Bandwidth: Top Bandwidth Consumers, Application Network Usage,
+    live Session/Today/Monthly usage, Traffic History (Advanced Analytics),
+    Floating Mini Dashboard, and Speed Unit.
+  * Connection Information: Active Network Adapter selector, Connection Type,
+    Wi-Fi SSID, click-to-copy Local IPv4 / Default Gateway / DNS Servers,
+    Adapter Link Speed, and on-demand Public IP lookup (zero background polling).
+  * Network Tools: Async Flush DNS Cache (ipconfig /flushdns), Network
+    Connections, Windows Network Settings, Resource Monitor, Task Manager,
+    Command Prompt, and PowerShell.
+  * Monitoring & Alerts: Enable/Disable Latency & Packet Loss Monitoring,
+    Ping Target, quick Latency/Loss threshold dialogs, Smart Alerts, and
+    Connection Event History.
+  * Data Cap Management: Set Data Cap, Daily/Monthly Period, GB/MB presets,
+    live Usage Progress, and Today/Month/Session resets.
+  * Appearance & Layout: Colour Themes, Layout Mode, Text Size, Opacity,
+    Lock Position, Snap to Taskbar, Pin to Monitor, Fullscreen Auto-Hide,
+    Click-Through Mode, System Tray Icon, and Show Taskbar Widget.
+  * Application: Settings (Refresh Interval, Click Shortcuts, Factory Reset),
+    Start with Windows, About NetSpeedTaskbar, and Exit.
 
 
 --------------------------------------------------------------------------------

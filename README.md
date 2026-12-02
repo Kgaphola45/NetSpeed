@@ -19,7 +19,13 @@ A high-performance, seamless network speed monitor built specifically for Window
   - **Configurable Click Shortcuts**:
     - **Double-Click**: Open Task Manager (Performance tab), Windows Network Settings, Network Connections, or Snap to Taskbar.
     - **Middle-Click**: Instant secondary shortcut (e.g. open Windows Network Settings or Task Manager).
-  - **Right Click Context Menu (Windows 11 Dark Theme)**:
+  - **Right Click Context Menu (Windows 11 Dark Theme — Structured Professional Hierarchy)**:
+    - **NetSpeedTaskbar Live Header**: Displays live connection status, Quality Score, and current download/upload speeds at the top of the menu.
+    - **Network Diagnostics**: Asynchronous, non-blocking on-demand tests with colour-coded results (`Green` Healthy, `Amber` Warning, `Red` Failure, `Gray` Disabled/Timeout), cancellation, and **Copy Report**: **Internet Connection Test**, **Gateway Ping Test**, **Internet Latency Test**, **Packet Loss Test**, **DNS Resolution Test**, native **Traceroute**, and **Run Full Network Diagnostics** (6-step sequence), plus the **Internet Health Monitor** submenu.
+    - **Connection Information**: Live **Active Network Adapter** selector, Connection Type, Wi-Fi SSID, click-to-copy **Local IPv4 / Default Gateway / DNS Servers**, **Adapter Link Speed**, and **on-demand Public IP lookup** (fetched only when clicked).
+    - **Network Tools**: Async **Flush DNS Cache**, **Network Connections** (`ncpa.cpl`), **Windows Network Settings**, **Resource Monitor**, **Task Manager**, **Command Prompt**, and **PowerShell**.
+    - **Monitoring & Alerts**: Independent **Enable/Disable Latency Monitoring** and **Enable/Disable Packet Loss Monitoring** toggles, quick threshold dialogs, **Smart Alerts**, and **Connection Event History**.
+    - **Traffic & Bandwidth**, **Data Cap Management**, **Appearance & Layout**, and **Application** (Settings, Start with Windows, **About NetSpeedTaskbar**, Factory Reset, Exit) cleanly organize all existing controls below:
     - **Lock Position**: Prevent accidental dragging.
     - **Auto-Hide in Fullscreen / Games**: Automatically hides the widget when an exclusive fullscreen game, borderless fullscreen video/game, or common game process is active on the widget's monitor; uncheck to force-show.
     - **Click-Through Mode**: Applies Win32 `WS_EX_TRANSPARENT` so mouse clicks pass straight through the widget to whatever is underneath (automatically enables the System Tray Icon so you can still access the menu).
