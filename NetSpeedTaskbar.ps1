@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     NetSpeedTaskbar - Windows 11 Native Network Speed Taskbar Widget
 .DESCRIPTION
@@ -78,9 +78,13 @@ public static class Win32 {
     public static readonly IntPtr HWND_TOP       = new IntPtr(0);
 
     public const int GWL_EXSTYLE       = -20;
+    public const int WS_EX_TRANSPARENT = 0x00000020;
     public const int WS_EX_TOOLWINDOW  = 0x00000080;
     public const int WS_EX_NOACTIVATE  = 0x08000000;
     public const int WS_EX_TOPMOST     = 0x00000008;
+
+    [DllImport("user32.dll")]
+    public static extern bool SetForegroundWindow(IntPtr hWnd);
 
     public const uint SWP_NOSIZE       = 0x0001;
     public const uint SWP_NOMOVE       = 0x0002;
@@ -799,6 +803,9 @@ $defaultConfig = @{
     LastMonitor        = ''                # Last monitor DeviceName used (preserves monitor across display changes)
     MonitorPositions   = @{}               # Per-monitor relative offsets (OffsetRight, OffsetBottom) keyed by DeviceName
     AutoHideFullscreen = $true             # Automatically hide when fullscreen video / game is active on widget monitor
+    ClickThrough       = $false            # WS_EX_TRANSPARENT click-through mode (auto-enables tray icon)
+    ShowTrayIcon       = $false            # Show persistent System Tray icon (right-click opens same menu)
+    ShowTaskbarWidget  = $true             # Show floating taskbar widget (can hide for tray-only mode)
     Theme              = 'Auto'            # Auto, Fluent, FluentLight, BluePurple, White, Cyber
     Layout             = 'Stacked'         # Stacked (2 rows), Inline (1 row)
     IntervalMs         = 1000              # 500, 1000, 2000
@@ -854,6 +861,12 @@ function Load-Config {
             if (-not $cfg.HealthInternetTarget) { $cfg.HealthInternetTarget = 'Auto' }
             if (-not $cfg.HealthDnsHost)        { $cfg.HealthDnsHost = 'dns.msftncsi.com' }
             if ($null -ne $cfg.AutoHideFullscreen) { $cfg.AutoHideFullscreen = [bool]$cfg.AutoHideFullscreen } else { $cfg.AutoHideFullscreen = $true }
+            if ($null -ne $cfg.ClickThrough)       { $cfg.ClickThrough       = [bool]$cfg.ClickThrough }       else { $cfg.ClickThrough       = $false }
+            if ($null -ne $cfg.ShowTrayIcon)       { $cfg.ShowTrayIcon       = [bool]$cfg.ShowTrayIcon }       else { $cfg.ShowTrayIcon       = $false }
+            if ($null -ne $cfg.ShowTaskbarWidget)  { $cfg.ShowTaskbarWidget  = [bool]$cfg.ShowTaskbarWidget }  else { $cfg.ShowTaskbarWidget  = $true }
+            # Safety guard: never allow both taskbar widget hidden AND tray icon hidden, or click-through without tray icon
+            if ($cfg.ClickThrough -and -not $cfg.ShowTrayIcon) { $cfg.ShowTrayIcon = $true }
+            if (-not $cfg.ShowTaskbarWidget -and -not $cfg.ShowTrayIcon) { $cfg.ShowTaskbarWidget = $true }
             if (-not $cfg.PinnedMonitor)        { $cfg.PinnedMonitor = '' }
             if (-not $cfg.LastMonitor)          { $cfg.LastMonitor = '' }
             # Convert MonitorPositions PSCustomObject from JSON back to mutable hashtable
