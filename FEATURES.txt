@@ -254,7 +254,33 @@ data cap:
 
 
 --------------------------------------------------------------------------------
-9. DATA USAGE TRACKING & DATA CAP ALARM
+9. FLOATING MINI DASHBOARD & ADVANCED ANALYTICS WINDOW
+--------------------------------------------------------------------------------
+- Floating Mini Dashboard (Compact Always-On Window):
+  Optional translucent, draggable Windows 11 dark floating window designed for
+  auto-hide taskbars or secondary monitors without a taskbar:
+  * Displays live Download & Upload speeds, Connection Status, Quality Score
+    badge, Ping, Packet Loss %, Jitter, and a live 30-second dual-color
+    sparkline graph.
+  * Saves its position automatically across restarts, includes a 1-click Stats
+    button to launch Advanced Analytics, and toggles via Right-Click ->
+    Floating Mini Dashboard (or Double/Middle-Click shortcut).
+- Advanced Analytics Window (4 Live Views):
+  Dedicated resizable Windows 11 dark analytics hub accessible via Right-Click
+  -> Advanced Analytics... (or from the Mini Dashboard):
+  * Bandwidth Tab: Live rolling 180-sample dual-color filled area + line graph
+    for Download and Upload speeds, with peak/average KPIs and dynamic scaling.
+  * Latency Tab: Live rolling 180-sample Latency (ms) and Packet Loss (%) graph
+    with Min/Avg/Max latency, Jitter, and DNS resolution stats.
+  * App Usage Tab: Ranked top applications for This Month or Today with
+    dual-color Download/Upload bars and quick jump to the full history viewer.
+  * Network Events Tab: Visual color-coded event timeline bar and filterable
+    session log (All / Errors / Warnings / Info) tracking adapter changes,
+    health outages/recoveries, and triggered Smart Alerts.
+
+
+--------------------------------------------------------------------------------
+10. DATA USAGE TRACKING & DATA CAP ALARM
 --------------------------------------------------------------------------------
 - Persistent Usage Counters:
   Tracks Session, Today, and This Month download and upload totals, with
@@ -282,7 +308,7 @@ data cap:
 
 
 --------------------------------------------------------------------------------
-10. APPEARANCE & LAYOUT CUSTOMIZATION
+11. APPEARANCE & LAYOUT CUSTOMIZATION
 --------------------------------------------------------------------------------
 - Color Schemes:
   * Auto (Matches Windows Taskbar) [Default] - dynamically adapts when Windows
@@ -307,7 +333,7 @@ data cap:
 
 
 --------------------------------------------------------------------------------
-11. MOUSE INTERACTIONS & SHORTCUTS
+12. MOUSE INTERACTIONS & SHORTCUTS
 --------------------------------------------------------------------------------
 - Drag & Drop Positioning:
   Left-click and drag to place the widget anywhere on any monitor. Its position
@@ -330,6 +356,8 @@ data cap:
   Assign Double-Click (default: Task Manager) and Middle-Click (default: Windows
   Network Settings) to any of the following actions:
   * Task Manager (Performance)
+  * Advanced Analytics Window
+  * Toggle Floating Mini Dashboard
   * Per-App Data Usage History
   * Windows Network Settings
   * Network Connections (ncpa.cpl)
@@ -340,7 +368,7 @@ data cap:
 
 
 --------------------------------------------------------------------------------
-12. INSTALLATION, STARTUP, PERSISTENCE & RESET UTILITIES
+13. INSTALLATION, STARTUP, PERSISTENCE & RESET UTILITIES
 --------------------------------------------------------------------------------
 - Single-Instance Protection:
   Uses a per-user session mutex to ensure only one instance runs at a time.
