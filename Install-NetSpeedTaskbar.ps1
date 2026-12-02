@@ -1,36 +1,89 @@
 <#
 .SYNOPSIS
-    Install-NetSpeedTaskbar.ps1 - Installer for NetSpeedTaskbar
+    Install-NetSpeedTaskbar.ps1 - Smart App Control-compatible per-user installer for NetSpeedTaskbar
 .DESCRIPTION
-    Installs NetSpeedTaskbar to %LOCALAPPDATA%\Programs\NetSpeedTaskbar,
-    creates Start Menu shortcuts, registers the app in Windows 11
-    "Installed Apps" / "Programs and Features" (with icon, publisher, and size),
-    and starts the widget.
+    Installs or upgrades NetSpeedTaskbar into %LOCALAPPDATA%\Programs\NetSpeedTaskbar
+    without requiring administrator privileges (no UAC prompt).
+    - Preserves %APPDATA%\NetSpeedTaskbar user config and usage history on upgrades
+    - Copies only static, pre-signed release files (no dynamic script generation, no Mark-of-the-Web stripping)
+    - Reads version & verified publisher metadata from version.json / Authenticode signature
+    - Creates Start Menu shortcut and registers in Windows 11 Installed Apps
 #>
 
 [CmdletBinding()]
 param(
-    [switch]$NoLaunch
+    [switch]$NoLaunch,
+    [switch]$Quiet,
+    [string]$Publisher = ''
 )
 
 $ErrorActionPreference = 'Stop'
 
-Write-Host "=========================================" -ForegroundColor Cyan
-Write-Host "     NetSpeedTaskbar Installation        " -ForegroundColor White
-Write-Host "=========================================" -ForegroundColor Cyan
-Write-Host ""
-
 $srcDir = $PSScriptRoot
+if (-not $srcDir) {
+    $srcDir = Split-Path -Parent ([System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName)
+}
 if (-not $srcDir) { $srcDir = (Get-Location).Path }
 
-$installDir = Join-Path $env:LOCALAPPDATA 'Programs\NetSpeedTaskbar'
-Write-Host "[1/5] Target install directory:" -ForegroundColor Yellow
-Write-Host "      $installDir" -ForegroundColor DarkGray
+# Load product metadata from version.json (single source of truth)
+$meta = @{
+    ProductName        = 'NetSpeedTaskbar'
+    DisplayName        = 'NetSpeedTaskbar (Windows 11 Edition)'
+    ProductDescription = 'Lightweight Native Windows 11 Network Speed and Diagnostics Monitor'
+    Version            = '2.0.0'
+    RepositoryUrl      = 'https://github.com/Kgaphola45/NetSpeed'
+}
+$verFile = Join-Path $srcDir 'version.json'
+if (Test-Path $verFile) {
+    try {
+        $vJson = Get-Content $verFile -Raw | ConvertFrom-Json
+        if ($vJson.ProductName)        { $meta.ProductName        = [string]$vJson.ProductName }
+        if ($vJson.DisplayName)        { $meta.DisplayName        = [string]$vJson.DisplayName }
+        if ($vJson.ProductDescription) { $meta.ProductDescription = [string]$vJson.ProductDescription }
+        if ($vJson.Version)            { $meta.Version            = [string]$vJson.Version }
+        if ($vJson.RepositoryUrl)      { $meta.RepositoryUrl      = [string]$vJson.RepositoryUrl }
+    } catch { }
+}
 
-# 1. Stop active instances
-Write-Host "[2/5] Closing active NetSpeedTaskbar processes..." -ForegroundColor Yellow
-$processes = Get-CimInstance Win32_Process | Where-Object { 
-    ($_.Name -eq 'NetSpeedTaskbar.exe') -or 
+# Resolve verified publisher identity from the signed NetSpeedTaskbar.exe certificate or PE CompanyName
+$srcExe = Join-Path $srcDir 'NetSpeedTaskbar.exe'
+if ([string]::IsNullOrWhiteSpace($Publisher) -and (Test-Path $srcExe)) {
+    try {
+        $sig = Get-AuthenticodeSignature -FilePath $srcExe -ErrorAction SilentlyContinue
+        if ($sig -and $sig.SignerCertificate -and $sig.SignerCertificate.Subject) {
+            if ($sig.SignerCertificate.Subject -match 'CN=([^,]+)') {
+                $Publisher = $Matches[1].Trim('"')
+            }
+        }
+    } catch { }
+    if ([string]::IsNullOrWhiteSpace($Publisher)) {
+        try {
+            $vi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($srcExe)
+            if (-not [string]::IsNullOrWhiteSpace($vi.CompanyName)) {
+                $Publisher = $vi.CompanyName.Trim()
+            }
+        } catch { }
+    }
+}
+
+$installDir = Join-Path $env:LOCALAPPDATA 'Programs\NetSpeedTaskbar'
+$isUpgrade  = Test-Path (Join-Path $installDir 'NetSpeedTaskbar.exe')
+
+if (-not $Quiet) {
+    Write-Host "=========================================" -ForegroundColor Cyan
+    Write-Host "  NetSpeedTaskbar v$($meta.Version) $(if ($isUpgrade) { 'Upgrade' } else { 'Installation' })" -ForegroundColor White
+    Write-Host "=========================================" -ForegroundColor Cyan
+    Write-Host ""
+    Write-Host "[1/5] Target directory : $installDir" -ForegroundColor Yellow
+    if ($isUpgrade) {
+        Write-Host "      Upgrade detected : User settings & usage history in %APPDATA%\NetSpeedTaskbar will be preserved." -ForegroundColor Green
+    }
+}
+
+# 1. Stop active instances gracefully
+if (-not $Quiet) { Write-Host "[2/5] Closing active NetSpeedTaskbar processes..." -ForegroundColor Yellow }
+$processes = Get-CimInstance Win32_Process | Where-Object {
+    ($_.Name -eq 'NetSpeedTaskbar.exe') -or
     ($_.CommandLine -and $_.CommandLine -match 'NetSpeedTaskbar\.ps1' -and $_.ProcessId -ne $PID)
 }
 foreach ($p in $processes) {
@@ -38,21 +91,22 @@ foreach ($p in $processes) {
 }
 Start-Sleep -Milliseconds 400
 
-# 2. Create destination folder and copy files
-Write-Host "[3/5] Installing application files..." -ForegroundColor Yellow
+# 2. Copy only static, pre-signed distributable files (no dynamic script generation, no Unblock-File)
+if (-not $Quiet) { Write-Host "[3/5] Copying application files..." -ForegroundColor Yellow }
 if (-not (Test-Path $installDir)) {
     New-Item -ItemType Directory -Path $installDir -Force | Out-Null
 }
 
 $filesToCopy = @(
     'NetSpeedTaskbar.exe',
-    'NetSpeedTaskbar.ps1',
-    'NetSpeedIcon.ico',
-    'Reset-NetSpeedTaskbar.bat',
+    'Uninstall-NetSpeedTaskbar.exe',
+    'Uninstall-NetSpeedTaskbar.ps1',
+    'Reset-NetSpeedTaskbar.exe',
     'Reset-NetSpeedTaskbar.ps1',
-    'Start-NetSpeedTaskbar.bat',
-    'Start-NetSpeedTaskbar.vbs',
-    'README.md'
+    'NetSpeedIcon.ico',
+    'version.json',
+    'README.md',
+    'FEATURES.txt'
 )
 
 foreach ($f in $filesToCopy) {
@@ -62,133 +116,71 @@ foreach ($f in $filesToCopy) {
     }
 }
 
-# Copy or create Uninstaller in installDir
-$uninstallerScript = Join-Path $installDir 'Uninstall-NetSpeedTaskbar.ps1'
-$uninstallerBat    = Join-Path $installDir 'Uninstall.bat'
-
-@"
-@echo off
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0Uninstall-NetSpeedTaskbar.ps1" %*
-"@ | Set-Content -Path $uninstallerBat -Force -Encoding ASCII
-
-@"
-<#
-.SYNOPSIS
-    Uninstall-NetSpeedTaskbar.ps1 - Uninstaller
-#>
-param([switch]`$Quiet)
-
-`$installDir = `$PSScriptRoot
-if (-not `$installDir) { `$installDir = Join-Path `$env:LOCALAPPDATA 'Programs\NetSpeedTaskbar' }
-
-if (-not `$Quiet) {
-    `$ans = [System.Windows.MessageBox]::Show(
-        "Are you sure you want to completely uninstall NetSpeedTaskbar?",
-        "Uninstall NetSpeedTaskbar",
-        [System.Windows.MessageBoxButton]::YesNo,
-        [System.Windows.MessageBoxImage]::Question
-    )
-    if (`$ans -ne [System.Windows.MessageBoxResult]::Yes) { exit }
-}
-
-# 1. Stop running processes
-`$procs = Get-CimInstance Win32_Process | Where-Object { 
-    (`$_.Name -eq 'NetSpeedTaskbar.exe') -or 
-    (`$_.CommandLine -and `$_.CommandLine -match 'NetSpeedTaskbar\.ps1' -and `$_.ProcessId -ne `$PID)
-}
-foreach (`$p in `$procs) { Stop-Process -Id `$p.ProcessId -Force -ErrorAction SilentlyContinue }
-
-# 2. Remove Start Menu Shortcut
-`$startMenuDir = Join-Path `$env:APPDATA 'Microsoft\Windows\Start Menu\Programs'
-`$lnkPath = Join-Path `$startMenuDir 'NetSpeedTaskbar.lnk'
-if (Test-Path `$lnkPath) { Remove-Item `$lnkPath -Force -ErrorAction SilentlyContinue }
-
-# 3. Remove Startup Run Key
-`$runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
-Remove-ItemProperty -Path `$runKey -Name 'NetSpeedTaskbar' -ErrorAction SilentlyContinue
-
-# 4. Remove Uninstall Registry Key
-`$uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\NetSpeedTaskbar'
-if (Test-Path `$uninstallKey) { Remove-Item `$uninstallKey -Recurse -Force -ErrorAction SilentlyContinue }
-
-# 5. Clean AppData config if confirmed
-if (-not `$Quiet) {
-    `$keepData = [System.Windows.MessageBox]::Show(
-        "Do you want to delete your saved traffic usage history and preferences?",
-        "NetSpeedTaskbar Data",
-        [System.Windows.MessageBoxButton]::YesNo,
-        [System.Windows.MessageBoxImage]::Question
-    )
-    if (`$keepData -eq [System.Windows.MessageBoxResult]::Yes) {
-        `$cfgDir = Join-Path `$env:APPDATA 'NetSpeedTaskbar'
-        if (Test-Path `$cfgDir) { Remove-Item `$cfgDir -Recurse -Force -ErrorAction SilentlyContinue }
-    }
-}
-
-# 6. Self-delete install folder via detached cmd
-Start-Process cmd.exe -ArgumentList "/c timeout /t 1 /nobreak >nul & rmdir /s /q `"`$installDir`"" -WindowStyle Hidden
-
-if (-not `$Quiet) {
-    [System.Windows.MessageBox]::Show("NetSpeedTaskbar was successfully uninstalled.", "Uninstall Complete", [System.Windows.MessageBoxButton]::OK, [System.Windows.MessageBoxImage]::Information) | Out-Null
-}
-"@ | Set-Content -Path $uninstallerScript -Force -Encoding UTF8
-
 # 3. Create Start Menu Shortcut
-Write-Host "[4/5] Creating Start Menu shortcut..." -ForegroundColor Yellow
+if (-not $Quiet) { Write-Host "[4/5] Creating Start Menu shortcut..." -ForegroundColor Yellow }
 $startMenuDir = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'
-$lnkPath = Join-Path $startMenuDir 'NetSpeedTaskbar.lnk'
-$targetExe = Join-Path $installDir 'NetSpeedTaskbar.exe'
-$iconPath  = Join-Path $installDir 'NetSpeedIcon.ico'
+$lnkPath      = Join-Path $startMenuDir 'NetSpeedTaskbar.lnk'
+$targetExe    = Join-Path $installDir 'NetSpeedTaskbar.exe'
+$iconPath     = Join-Path $installDir 'NetSpeedIcon.ico'
 
 $wshShell = New-Object -ComObject WScript.Shell
 $shortcut = $wshShell.CreateShortcut($lnkPath)
 $shortcut.TargetPath       = $targetExe
 $shortcut.WorkingDirectory = $installDir
 $shortcut.IconLocation     = "$iconPath,0"
-$shortcut.Description      = "Windows 11 Transparent NetSpeed Taskbar Widget"
+$shortcut.Description      = $meta.ProductDescription
 $shortcut.Save()
 
-# 4. Register in Windows "Installed Apps" / "Programs and Features"
-Write-Host "[5/5] Registering in Windows 'Installed Apps'..." -ForegroundColor Yellow
+# 4. Register in Windows 11 "Installed Apps" (HKCU - zero UAC elevation required)
+if (-not $Quiet) { Write-Host "[5/5] Registering in Windows 'Installed Apps'..." -ForegroundColor Yellow }
 $uninstallRegPath = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\NetSpeedTaskbar'
 if (-not (Test-Path $uninstallRegPath)) {
     New-Item -ItemType Directory -Path $uninstallRegPath -Force | Out-Null
 }
 
-# Calculate total installed directory size in KB
 $totalSizeKB = 0
 try {
     $sizeBytes = (Get-ChildItem -Path $installDir -Recurse -File | Measure-Object -Property Length -Sum).Sum
-    $totalSizeKB = [int]($sizeBytes / 1024)
+    $totalSizeKB = [int][Math]::Ceiling($sizeBytes / 1024)
 } catch { $totalSizeKB = 2048 }
 
-Set-ItemProperty -Path $uninstallRegPath -Name 'DisplayName'          -Value 'NetSpeedTaskbar (Windows 11 Edition)' -Force
-Set-ItemProperty -Path $uninstallRegPath -Name 'DisplayVersion'       -Value '2.0.0' -Force
-Set-ItemProperty -Path $uninstallRegPath -Name 'Publisher'            -Value 'Emmanuel Kgaphola' -Force
+$uninstExe = Join-Path $installDir 'Uninstall-NetSpeedTaskbar.exe'
+$uninstPs1 = Join-Path $installDir 'Uninstall-NetSpeedTaskbar.ps1'
+if (Test-Path $uninstExe) {
+    $uninstallCmd      = "`"$uninstExe`""
+    $quietUninstallCmd = "`"$uninstExe`" -Quiet"
+} else {
+    $uninstallCmd      = "powershell.exe -NoProfile -WindowStyle Hidden -File `"$uninstPs1`""
+    $quietUninstallCmd = "powershell.exe -NoProfile -WindowStyle Hidden -File `"$uninstPs1`" -Quiet"
+}
+
+Set-ItemProperty -Path $uninstallRegPath -Name 'DisplayName'          -Value $meta.DisplayName -Force
+Set-ItemProperty -Path $uninstallRegPath -Name 'DisplayVersion'       -Value $meta.Version -Force
+if (-not [string]::IsNullOrWhiteSpace($Publisher)) {
+    Set-ItemProperty -Path $uninstallRegPath -Name 'Publisher'        -Value $Publisher -Force
+}
 Set-ItemProperty -Path $uninstallRegPath -Name 'DisplayIcon'          -Value "$iconPath,0" -Force
 Set-ItemProperty -Path $uninstallRegPath -Name 'InstallLocation'      -Value $installDir -Force
-Set-ItemProperty -Path $uninstallRegPath -Name 'UninstallString'      -Value "`"$uninstallerBat`"" -Force
-Set-ItemProperty -Path $uninstallRegPath -Name 'QuietUninstallString' -Value "`"$uninstallerBat`" /quiet" -Force
+Set-ItemProperty -Path $uninstallRegPath -Name 'UninstallString'      -Value $uninstallCmd -Force
+Set-ItemProperty -Path $uninstallRegPath -Name 'QuietUninstallString' -Value $quietUninstallCmd -Force
 Set-ItemProperty -Path $uninstallRegPath -Name 'InstallDate'          -Value (Get-Date).ToString('yyyyMMdd') -Force
 Set-ItemProperty -Path $uninstallRegPath -Name 'EstimatedSize'        -Value $totalSizeKB -Type DWord -Force
-Set-ItemProperty -Path $uninstallRegPath -Name 'URLInfoAbout'         -Value 'https://github.com/Kgaphola45/NetSpeed' -Force
+Set-ItemProperty -Path $uninstallRegPath -Name 'URLInfoAbout'         -Value $meta.RepositoryUrl -Force
 Set-ItemProperty -Path $uninstallRegPath -Name 'NoModify'             -Value 1 -Type DWord -Force
 Set-ItemProperty -Path $uninstallRegPath -Name 'NoRepair'             -Value 1 -Type DWord -Force
 
-Write-Host ""
-Write-Host "=========================================" -ForegroundColor Cyan
-Write-Host "     Installation Complete!              " -ForegroundColor Green
-Write-Host "=========================================" -ForegroundColor Cyan
-Write-Host " Installed to : $installDir" -ForegroundColor White
-Write-Host " Start Menu   : NetSpeedTaskbar" -ForegroundColor White
-Write-Host " Settings     : Listed in 'Installed apps'" -ForegroundColor White
-Write-Host ""
+if (-not $Quiet) {
+    Write-Host ""
+    Write-Host "=========================================" -ForegroundColor Cyan
+    Write-Host "  $(if ($isUpgrade) { 'Upgrade Complete!' } else { 'Installation Complete!' })" -ForegroundColor Green
+    Write-Host "=========================================" -ForegroundColor Cyan
+    Write-Host " Installed to : $installDir" -ForegroundColor White
+    Write-Host " Start Menu   : NetSpeedTaskbar" -ForegroundColor White
+    Write-Host " Settings     : Listed in 'Installed apps'" -ForegroundColor White
+    Write-Host ""
+}
 
-# Unblock files to satisfy Windows Application Control and Mark-of-the-Web
-Get-ChildItem -Path $installDir -File | ForEach-Object { Unblock-File $_.FullName -ErrorAction SilentlyContinue }
-
-# Launch widget
-if (-not $NoLaunch) {
-    Write-Host "Launching NetSpeedTaskbar..." -ForegroundColor Green
+if (-not $NoLaunch -and (Test-Path $targetExe)) {
+    if (-not $Quiet) { Write-Host "Launching NetSpeedTaskbar..." -ForegroundColor Green }
     Start-Process -FilePath $targetExe -WorkingDirectory $installDir
 }

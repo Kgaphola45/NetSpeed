@@ -1,0 +1,9 @@
+{
+  "ProductName": "NetSpeedTaskbar",
+  "DisplayName": "NetSpeedTaskbar (Windows 11 Edition)",
+  "ProductDescription": "Lightweight Native Windows 11 Network Speed and Diagnostics Monitor",
+  "InternalName": "NetSpeedTaskbar",
+  "Version": "2.0.0",
+  "FileVersion": "2.0.0.0",
+  "RepositoryUrl": "https://github.com/Kgaphola45/NetSpeed"
+}
