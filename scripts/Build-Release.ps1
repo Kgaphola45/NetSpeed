@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     Build-Release.ps1 - 12-Step Production Build, Signing & Release Pipeline for NetSpeedTaskbar
 .DESCRIPTION
