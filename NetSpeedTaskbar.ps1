@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     NetSpeedTaskbar - Windows 11 Native Network Speed Taskbar Widget
 .DESCRIPTION
@@ -690,6 +690,81 @@ public static class Win32 {
 
     [DllImport("shell32.dll")]
     private static extern int SHQueryUserNotificationState(out int pquns);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr FindWindowEx(IntPtr hwndParent, IntPtr hwndChildAfter, string lpszClass, string lpszWindow);
+
+    public class TaskbarDockInfo {
+        public bool Found { get; set; }
+        public int TrayLeft { get; set; }
+        public int TrayTop { get; set; }
+        public int TrayRight { get; set; }
+        public int TrayBottom { get; set; }
+        public int NotifyLeft { get; set; }
+        public int NotifyRight { get; set; }
+        public bool HasNotifyRect { get; set; }
+    }
+
+    public static TaskbarDockInfo GetTaskbarDockInfo(int monLeft, int monTop, int monRight, int monBottom, bool isPrimary) {
+        try {
+            IntPtr trayHwnd = IntPtr.Zero;
+            if (isPrimary) {
+                trayHwnd = FindWindow("Shell_TrayWnd", null);
+            } else {
+                // Find the Shell_SecondaryTrayWnd that sits on the target secondary monitor
+                IntPtr hSec = IntPtr.Zero;
+                while (true) {
+                    hSec = FindWindowEx(IntPtr.Zero, hSec, "Shell_SecondaryTrayWnd", null);
+                    if (hSec == IntPtr.Zero) break;
+                    RECT sr;
+                    if (GetWindowRect(hSec, out sr)) {
+                        int cx = (sr.Left + sr.Right) / 2;
+                        int cy = (sr.Top + sr.Bottom) / 2;
+                        if (cx >= monLeft && cx <= monRight && cy >= monTop && cy <= monBottom) {
+                            trayHwnd = hSec;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (trayHwnd == IntPtr.Zero) return null;
+            RECT tr;
+            if (!GetWindowRect(trayHwnd, out tr)) return null;
+            if ((tr.Right - tr.Left) <= 0 || (tr.Bottom - tr.Top) <= 0) return null;
+
+            var info = new TaskbarDockInfo {
+                Found      = true,
+                TrayLeft   = tr.Left,
+                TrayTop    = tr.Top,
+                TrayRight  = tr.Right,
+                TrayBottom = tr.Bottom,
+                NotifyLeft = tr.Right,
+                NotifyRight = tr.Right,
+                HasNotifyRect = false
+            };
+
+            // Locate TrayNotifyWnd (primary) or ClockButton / TrayNotifyWnd (secondary)
+            IntPtr notifyHwnd = FindWindowEx(trayHwnd, IntPtr.Zero, "TrayNotifyWnd", null);
+            if (notifyHwnd == IntPtr.Zero && !isPrimary) {
+                notifyHwnd = FindWindowEx(trayHwnd, IntPtr.Zero, "ClockButton", null);
+            }
+            if (notifyHwnd != IntPtr.Zero) {
+                RECT nr;
+                if (GetWindowRect(notifyHwnd, out nr) && nr.Left > tr.Left && nr.Left < tr.Right && (nr.Right - nr.Left) > 8) {
+                    info.NotifyLeft    = nr.Left;
+                    info.NotifyRight   = nr.Right;
+                    info.HasNotifyRect = true;
+                }
+            }
+            return info;
+        } catch {
+            return null;
+        }
+    }
 
     private const uint MONITOR_DEFAULTTONEAREST = 2;
 
