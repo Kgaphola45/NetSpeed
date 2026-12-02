@@ -1,0 +1,232 @@
+================================================================================
+NETSPEEDTASKBAR (WINDOWS 11 EDITION) - FEATURE OVERVIEW
+Version: 2.0.0
+================================================================================
+
+NetSpeedTaskbar is a lightweight, native network speed monitor built specifically
+for Windows 11. It floats directly on the taskbar with zero background box,
+showing live download and upload speeds along with rich diagnostics, top
+bandwidth consumers, latency monitoring, and data cap alerts.
+
+
+--------------------------------------------------------------------------------
+1. SEAMLESS WINDOWS 11 VISUAL DESIGN
+--------------------------------------------------------------------------------
+- True Transparent Background:
+  Uses per-pixel alpha transparency with no border or solid window frame, so
+  network speeds sit cleanly on the Windows 11 taskbar.
+- Modern Fluent Typography:
+  Renders with Segoe UI Variable and tabular numerals to prevent numbers from
+  jittering horizontally as speeds fluctuate.
+- Vector Direction Arrows:
+  Crisp vector icons distinguish download and upload rates at a glance.
+- Adaptive Contrast Drop Shadow:
+  Automatically adjusts shadow contrast (dark shadow on dark taskbars, soft
+  light halo on light taskbars) for legibility on any wallpaper or theme.
+- Hover Highlight:
+  Displays a subtle rounded translucent pill highlight on mouse hover.
+
+
+--------------------------------------------------------------------------------
+2. ALWAYS-ON TASKBAR INTEGRATION & MULTI-MONITOR SUPPORT
+--------------------------------------------------------------------------------
+- Immune to Show Desktop (Win + D):
+  Uses Win32 WS_EX_TOOLWINDOW so minimizing all windows never hides the widget.
+- Never Steals Focus:
+  Uses Win32 WS_EX_NOACTIVATE so clicking or dragging the widget will not pull
+  focus away from games, browsers, or active applications.
+- Automatic Topmost Layering:
+  Combines a foreground window event hook with periodic Z-order enforcement to
+  stay visible above the Windows 11 taskbar.
+- Multi-Monitor & Auto-Hide Taskbar Aware:
+  Automatically detects taskbar height, auto-hide taskbars, and virtual desktop
+  bounds across multiple displays. Includes right-click Snap to Taskbar options
+  for the Primary Monitor, Current Screen, or any specific connected monitor
+  (listed with screen resolution).
+
+
+--------------------------------------------------------------------------------
+3. LIVE NETWORK SPEED MONITORING & SMART ADAPTER DETECTION
+--------------------------------------------------------------------------------
+- Real-Time Download & Upload Rates:
+  Measures live throughput directly from Windows network interface statistics
+  with automatic unit scaling (B, KB, MB, GB).
+- Switchable Speed Units:
+  * Bytes/s (KB/s, MB/s, GB/s) - ideal for file downloads and transfers.
+  * Bits/s (Kbps, Mbps, Gbps) - matches ISP speed ratings.
+- Intelligent Network Adapter Selection:
+  * Auto (Active Gateway) [Default]: Automatically detects your active physical
+    internet adapter while filtering out virtual adapters (WSL, Hyper-V,
+    vEthernet, VMware, VirtualBox, TAP, Tailscale, ZeroTier, Npcap, WFP,
+    loopback, and tunnel interfaces).
+  * All Physical Adapters: Sums traffic across all active physical interfaces.
+  * Specific Adapter: Pin monitoring to any individual adapter (Wi-Fi, Ethernet,
+    etc.) dynamically detected on the system.
+- Configurable Refresh Interval:
+  * Fast (0.5s)
+  * Normal (1.0s)
+  * Battery Saver (2.0s)
+
+
+--------------------------------------------------------------------------------
+4. RICH HOVER CARD (FLUENT DARK TOOLTIP)
+--------------------------------------------------------------------------------
+Hovering over the widget opens a Windows 11 dark-themed diagnostic card showing:
+- Active Connection:
+  Displays the active Wi-Fi network name (SSID) or Ethernet adapter name (or
+  "Disconnected" when offline).
+- Live Latency (Ping):
+  Shows round-trip latency in milliseconds with a color-coded health dot:
+  * Mint (< 80 ms)
+  * Amber (80 - 149 ms)
+  * Red (>= 150 ms or Offline)
+  * Gray (Checking or Disabled)
+- IP Address & Default Gateway:
+  Displays the local IPv4 address alongside the default gateway IP.
+- Live Combined Speed:
+  Displays current download and upload rates side by side.
+- Top Bandwidth Consumer:
+  Shows the #1 active application consuming bandwidth (e.g., Chrome.exe - 4.2 MB/s).
+- Session, Daily & Monthly Traffic Totals:
+  Displays Session Download/Upload, Today's total (with down/up breakdown), and
+  This Month's total (with down/up breakdown).
+- Data Cap Progress Bar (when enabled):
+  Visual progress bar with live percentage used, color-coded status, and alarm
+  messages.
+- 30-Second Sparkline Speed Graph:
+  Real-time dual-color line graph (download & upload history over the last 30
+  ticks) with a dynamic peak speed label.
+
+
+--------------------------------------------------------------------------------
+5. PING & LATENCY TARGETS (ZERO-DATA OPTION)
+--------------------------------------------------------------------------------
+Latency checks run asynchronously in the background without blocking the UI:
+- Local Router / Gateway (0 MB Internet - Free) [Default]:
+  Pings your local router/gateway to detect local Wi-Fi or LAN lag without
+  consuming any internet data.
+- Google DNS (8.8.8.8)
+- Cloudflare DNS (1.1.1.1)
+- Custom IP / Host:
+  Prompt lets you enter any IP address or hostname.
+- Disabled:
+  Turns off ping checks completely to conserve battery and data.
+
+
+--------------------------------------------------------------------------------
+6. TOP BANDWIDTH CONSUMERS ("TOP TALKERS")
+--------------------------------------------------------------------------------
+- 100% Native Detection:
+  Runs a non-blocking background scan every ~10 seconds using Windows TCP
+  connection data and process I/O counters (no external tools required).
+- Top 3 Active Apps Menu:
+  Right-click -> Top Consumers (last 10s) lists the top 3 bandwidth-using
+  processes with live rates.
+- Instant Diagnostics & Manual Refresh:
+  * Click any listed process (or "Open Resource Monitor (Network)...") to launch
+    Windows Resource Monitor (resmon.exe) for detailed per-connection analysis.
+  * Click "Refresh Now" inside the submenu to trigger an immediate scan without
+    closing the menu.
+
+
+--------------------------------------------------------------------------------
+7. DATA USAGE TRACKING & DATA CAP ALARM
+--------------------------------------------------------------------------------
+- Persistent Usage Counters:
+  Tracks Session, Today, and This Month download and upload totals, with
+  automatic daily and monthly rollovers and periodic auto-saving.
+- Flexible Data Cap Setup (MB or GB):
+  * Direct right-click "Set Data Cap (MB / GB)..." dialog accepts custom limits
+    such as "500 MB", "200 GB", "1.5 GB", or "0" to disable.
+  * Built-in Gigabytes (GB) Presets: Disabled, 10 GB, 25 GB, 50 GB, 100 GB,
+    200 GB (Recommended), 500 GB, 1 TB (1000 GB).
+  * Built-in Megabytes (MB) Presets: 250 MB, 500 MB, 1000 MB, 2000 MB, 5000 MB
+    (ideal for mobile hotspots and metered cellular plans).
+- Cap Period Selection:
+  Track against either a Monthly Cap or a Daily Cap.
+- Visual & Windows Native Alerts:
+  * Under 80%: Mint progress bar in the hover card.
+  * 80% - 90%: Amber progress bar, amber warning dot on the widget, and warning
+    message in the hover card.
+  * Above 90% (Red Alarm): Widget speed numbers and warning dot turn RED, hover
+    card displays an alarm status, and a Windows balloon/toast alert fires.
+  * 100% (Cap Exceeded): Triggers a Windows error balloon/toast notification and
+    updates the hover card with a cap exceeded alert.
+- Independent Counter Resets:
+  Reset This Month's Usage, Today's Usage, or Session Counters (also clears the
+  sparkline history) individually at any time.
+
+
+--------------------------------------------------------------------------------
+8. APPEARANCE & LAYOUT CUSTOMIZATION
+--------------------------------------------------------------------------------
+- Color Schemes:
+  * Auto (Matches Windows Taskbar) [Default] - dynamically adapts when Windows
+    switches between Light and Dark taskbar modes.
+  * Windows 11 Fluent (Dark - Mint & Amber)
+  * Windows 11 Light (Dark Text & Emerald)
+  * Ocean (Fluent Blue & Purple)
+  * Clean Monochrome (White & Silver)
+  * Cyber Neon (Mint & Pink)
+- Layout Modes:
+  * 2 Rows (Stacked) [Default]
+  * 1 Row (Inline horizontal)
+- Text Size (DPI Scaling):
+  * Compact (Small)
+  * Standard (Default)
+  * Large (1440p / 4K)
+- Widget Opacity:
+  * 100% (Solid)
+  * 85% (Subtle Glass)
+  * 70% (Translucent)
+  * 50% (Ghost / Minimal) - blends with custom wallpapers or TranslucentTB.
+
+
+--------------------------------------------------------------------------------
+9. MOUSE INTERACTIONS & SHORTCUTS
+--------------------------------------------------------------------------------
+- Drag & Drop Positioning:
+  Left-click and drag to place the widget anywhere on any monitor. Its position
+  is saved automatically.
+- Lock Position:
+  Toggle via the right-click menu to prevent accidental dragging.
+- Configurable Double-Click & Middle-Click Shortcuts:
+  Assign Double-Click (default: Task Manager) and Middle-Click (default: Windows
+  Network Settings) to any of the following actions:
+  * Task Manager (Performance)
+  * Windows Network Settings
+  * Network Connections (ncpa.cpl)
+  * Snap to Taskbar
+- Windows 11 Dark Context Menu:
+  Right-click anywhere on the widget for quick access to all settings, with
+  custom dark styling, rounded corners, checkmarks, and auto-dismiss behavior.
+
+
+--------------------------------------------------------------------------------
+10. INSTALLATION, STARTUP, PERSISTENCE & RESET UTILITIES
+--------------------------------------------------------------------------------
+- Single-Instance Protection:
+  Uses a per-user session mutex to ensure only one instance runs at a time.
+- Persistent Storage:
+  Saves preferences, position, data caps, and usage history to:
+  %APPDATA%\NetSpeedTaskbar\config.json
+- Start with Windows:
+  One-click toggle in the right-click menu to automatically launch silently at
+  Windows sign-in (with zero console window flash).
+- Flexible Launch Options:
+  Run via the standalone NetSpeedTaskbar.exe (no console window, custom icon),
+  silent Start-NetSpeedTaskbar.vbs, Start-NetSpeedTaskbar.bat, or PowerShell.
+- 1-Click Windows Installer & Uninstaller (Install.bat / Install-NetSpeedTaskbar.ps1):
+  * Installs to %LOCALAPPDATA%\Programs\NetSpeedTaskbar.
+  * Creates a Start Menu shortcut with the custom app icon.
+  * Registers in Windows 11 Settings -> Installed apps and Control Panel ->
+    Programs and Features (with version, publisher, icon, and size).
+  * Unblocks downloaded files and generates an uninstaller (Uninstall.bat) that
+    cleanly removes shortcuts, startup entries, registry keys, app files, and
+    optionally saved data.
+- Easy Factory & Position Reset:
+  * Right-click -> Reset to Factory Defaults restores all settings and re-docks
+    the widget on the primary taskbar.
+  * Reset-NetSpeedTaskbar.bat / Reset-NetSpeedTaskbar.ps1 stops active instances,
+    clears saved config (or resets only window position with -PositionOnly), and
+    relaunches cleanly on the primary taskbar.
