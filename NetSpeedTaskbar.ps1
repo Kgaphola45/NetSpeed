@@ -3182,14 +3182,47 @@ function Get-ActivePingTarget {
     return $target
 }
 
-$script:cachedSsid     = $null
-$script:lastSsidCheck  = [DateTime]::MinValue
+$script:cachedSsid         = $null
+$script:lastSsidCheck      = [DateTime]::MinValue
+$script:cachedWifiDetails  = $null
+$script:cachedWifiIfaceId  = $null
+$script:lastWifiCheck      = [DateTime]::MinValue
+
+function Get-CachedWifiDetails([string]$ifaceId = '') {
+    if ($script:cachedWifiIfaceId -eq $ifaceId -and [DateTime]::Now.Subtract($script:lastWifiCheck).TotalSeconds -lt 3) {
+        return $script:cachedWifiDetails
+    }
+    $script:lastWifiCheck     = [DateTime]::Now
+    $script:cachedWifiIfaceId = $ifaceId
+    try {
+        $details = [Win32]::GetWifiDetails($ifaceId)
+        $script:cachedWifiDetails = $details
+        if ($details -and $details.Ssid) {
+            $script:cachedSsid    = $details.Ssid
+            $script:lastSsidCheck = [DateTime]::Now
+        }
+        return $details
+    } catch {
+        $script:cachedWifiDetails = $null
+        return $null
+    }
+}
 
 function Get-WifiSsid {
+    if ($script:cachedWifiDetails -and $script:cachedWifiDetails.Connected -and $script:cachedWifiDetails.Ssid) {
+        return $script:cachedWifiDetails.Ssid
+    }
     if ([DateTime]::Now.Subtract($script:lastSsidCheck).TotalSeconds -lt 10 -and $null -ne $script:cachedSsid) {
         return $script:cachedSsid
     }
     $script:lastSsidCheck = [DateTime]::Now
+    try {
+        $details = [Win32]::GetWifiDetails('')
+        if ($details -and $details.Ssid) {
+            $script:cachedSsid = $details.Ssid
+            return $script:cachedSsid
+        }
+    } catch { }
     try {
         $lines = (netsh wlan show interfaces) | Where-Object { $_ -match '^\s*SSID\s*:' }
         if ($lines) {
@@ -3466,14 +3499,66 @@ $timer.Add_Tick({
         if ($activeIfaces.Count -gt 0) {
             $iface = $activeIfaces[0]
             if ($iface.NetworkInterfaceType -eq 'Wireless80211') {
-                $ssid = Get-WifiSsid
+                $wifi = Get-CachedWifiDetails $iface.Id
+                $ssid = if ($wifi -and $wifi.Ssid) { $wifi.Ssid } else { Get-WifiSsid }
                 if ($ssid) {
                     $tipAdapterName.Text = "Wi-Fi ($ssid)"
                 } else {
                     $tipAdapterName.Text = "Wi-Fi ($($iface.Name))"
                 }
+
+                # Update Wi-Fi Details in Hover Card (Signal, Link Speed, Band & Channel)
+                if ($tipWifiSection) {
+                    if ($wifi -and $wifi.Connected) {
+                        $tipWifiSection.Visibility = [System.Windows.Visibility]::Visible
+                        $q    = [int]$wifi.SignalQuality
+                        $rssi = [int]$wifi.RssiDbm
+
+                        if ($q -ge 70) {
+                            $tipWifiSignalDot.Fill   = $brushConverter.ConvertFromString('#38E1B0')
+                            $tipWifiSignal.Foreground = $brushConverter.ConvertFromString('#38E1B0')
+                            $tipWifiSignal.Text      = "$q% ($rssi dBm)"
+                        } elseif ($q -ge 40) {
+                            $tipWifiSignalDot.Fill   = $brushConverter.ConvertFromString('#FFA447')
+                            $tipWifiSignal.Foreground = $brushConverter.ConvertFromString('#FFA447')
+                            $tipWifiSignal.Text      = "$q% ($rssi dBm)"
+                        } else {
+                            $tipWifiSignalDot.Fill   = $brushConverter.ConvertFromString('#FF4D4D')
+                            $tipWifiSignal.Foreground = $brushConverter.ConvertFromString('#FF6B7A')
+                            $tipWifiSignal.Text      = "$q% ($rssi dBm) Weak"
+                        }
+
+                        $rxMbps = [int]$wifi.RxMbps
+                        $txMbps = [int]$wifi.TxMbps
+                        if ($rxMbps -gt 0 -and $txMbps -gt 0) {
+                            $tipWifiLinkSpeed.Text = ('{0}{1} / {2}{3} Mbps' -f $arrowDown, $rxMbps, $arrowUp, $txMbps)
+                        } elseif ($rxMbps -gt 0) {
+                            $tipWifiLinkSpeed.Text = "$rxMbps Mbps"
+                        } elseif ($txMbps -gt 0) {
+                            $tipWifiLinkSpeed.Text = "$txMbps Mbps"
+                        } else {
+                            $tipWifiLinkSpeed.Text = '-- Mbps'
+                        }
+                        if ($rxMbps -gt 0 -and $rxMbps -lt 100) {
+                            $tipWifiLinkSpeed.Foreground = $brushConverter.ConvertFromString('#FFA447')
+                        } else {
+                            $tipWifiLinkSpeed.Foreground = $brushConverter.ConvertFromString('#D0E0F0')
+                        }
+
+                        $midDot  = [char]0x00B7
+                        $parts   = @()
+                        if ($wifi.Band -and $wifi.Band -ne '--') { $parts += $wifi.Band }
+                        if ($wifi.Channel -gt 0) { $parts += "Ch $($wifi.Channel)" }
+                        $bandCh  = if ($parts.Count -gt 0) { $parts -join " $midDot " } else { '--' }
+                        if ($wifi.PhyLabel) { $bandCh = "$bandCh ($($wifi.PhyLabel))" }
+                        $tipWifiBandChannel.Text = $bandCh
+                    } else {
+                        $tipWifiSection.Visibility = [System.Windows.Visibility]::Collapsed
+                    }
+                }
             } else {
                 $tipAdapterName.Text = "$($iface.Name) (Ethernet)"
+                if ($tipWifiSection) { $tipWifiSection.Visibility = [System.Windows.Visibility]::Collapsed }
             }
 
             # Retrieve Local IP and Gateway
@@ -3495,6 +3580,7 @@ $timer.Add_Tick({
             $script:currentGateway = $null
             $tipAdapterName.Text = 'Disconnected'
             if ($tipIpGateway) { $tipIpGateway.Text = '-- / --' }
+            if ($tipWifiSection) { $tipWifiSection.Visibility = [System.Windows.Visibility]::Collapsed }
         }
 
         # Update 3-Layer Internet Health Monitor Section & Taskbar Indicator Dot

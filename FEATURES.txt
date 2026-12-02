@@ -123,6 +123,15 @@ Hovering over the widget opens a Windows 11 dark-themed diagnostic card showing:
   * Gray (Checking or Disabled)
 - IP Address & Default Gateway:
   Displays the local IPv4 address alongside the default gateway IP.
+- Wi-Fi Diagnostics (via Native Windows WLAN API):
+  Automatically shown when connected over Wi-Fi (and hidden on Ethernet) to
+  diagnose slow wireless speeds at a glance:
+  * Signal Strength: Percentage and exact RSSI in dBm with color-coded health
+    dot (Mint >= 70%, Amber 40-69%, Red < 40% with "Weak" indicator).
+  * Link Speed: Negotiated Rx / Tx PHY link rate in Mbps (highlighted in amber
+    if download link speed drops below 100 Mbps).
+  * Band & Channel: Exact frequency band (2.4 GHz, 5 GHz, or 6 GHz), channel
+    number, and Wi-Fi generation (Wi-Fi 4 / 5 / 6 / 6E / 7).
 - 3-Layer Internet Health Breakdown:
   Displays overall health status plus individual colored status dots and
   latencies/error reasons for Gateway, Internet, and DNS.
