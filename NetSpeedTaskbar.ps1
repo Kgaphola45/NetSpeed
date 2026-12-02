@@ -6403,8 +6403,10 @@ function Show-AppUsageHistoryWindow([string]$initialTab = 'Monthly') {
 
                 $card.Add_MouseLeftButtonUp({
                     param($s, $e)
-                    $state.SelectedDay = [string]$s.Tag
-                    & $renderView
+                    if ($script:histCtx) {
+                        $script:histCtx.SelectedDay = [string]$s.Tag
+                        if ($script:appHistoryRefreshAction) { & $script:appHistoryRefreshAction }
+                    }
                 })
 
                 $sp = New-Object System.Windows.Controls.StackPanel
@@ -6663,40 +6665,42 @@ function Show-AppUsageHistoryWindow([string]$initialTab = 'Monthly') {
         }
     }
 
-    $script:appHistoryRefreshAction = $renderView
+    $script:histCtx.BtnTabToday.Add_Click({   if ($script:histCtx) { $script:histCtx.Tab = 'Daily';   $script:histCtx.SelectedDay = $null; & $script:appHistoryRefreshAction } })
+    $script:histCtx.BtnTabMonth.Add_Click({   if ($script:histCtx) { $script:histCtx.Tab = 'Monthly'; $script:histCtx.SelectedDay = $null; & $script:appHistoryRefreshAction } })
+    $script:histCtx.BtnTabDays.Add_Click({    if ($script:histCtx) { $script:histCtx.Tab = 'Days';    $script:histCtx.SelectedDay = $null; & $script:appHistoryRefreshAction } })
+    $script:histCtx.BtnBackToDays.Add_Click({ if ($script:histCtx) { $script:histCtx.SelectedDay = $null; & $script:appHistoryRefreshAction } })
 
-    $btnTabToday.Add_Click({ $state.Tab = 'Daily';   $state.SelectedDay = $null; & $renderView })
-    $btnTabMonth.Add_Click({ $state.Tab = 'Monthly'; $state.SelectedDay = $null; & $renderView })
-    $btnTabDays.Add_Click({  $state.Tab = 'Days';    $state.SelectedDay = $null; & $renderView })
-    $btnBackToDays.Add_Click({ $state.SelectedDay = $null; & $renderView })
+    $script:histCtx.BtnSortTotal.Add_Click({ if ($script:histCtx) { $script:histCtx.SortBy = 'Total';    & $script:appHistoryRefreshAction } })
+    $script:histCtx.BtnSortDown.Add_Click({  if ($script:histCtx) { $script:histCtx.SortBy = 'Download'; & $script:appHistoryRefreshAction } })
+    $script:histCtx.BtnSortUp.Add_Click({    if ($script:histCtx) { $script:histCtx.SortBy = 'Upload';   & $script:appHistoryRefreshAction } })
 
-    $btnSortTotal.Add_Click({ $state.SortBy = 'Total';    & $renderView })
-    $btnSortDown.Add_Click({  $state.SortBy = 'Download'; & $renderView })
-    $btnSortUp.Add_Click({    $state.SortBy = 'Upload';   & $renderView })
-
-    $txtSearch.Add_TextChanged({ & $renderView })
-    $btnRefreshHist.Add_Click({ & $renderView })
-    $btnExportCsv.Add_Click({
-        $expPeriod = if ($state.Tab -eq 'Daily') { 'Daily' } else { 'Monthly' }
-        Export-AppUsageCsv $expPeriod
-    })
-    $btnResetPeriod.Add_Click({
-        $label = if ($state.Tab -eq 'Daily') { "today's" } else { "this month's" }
-        $ans = [System.Windows.MessageBox]::Show("Reset $label per-app usage history?", "NetSpeedTaskbar", [System.Windows.MessageBoxButton]::YesNo, [System.Windows.MessageBoxImage]::Question)
-        if ($ans -eq [System.Windows.MessageBoxResult]::Yes) {
-            if ($state.Tab -eq 'Daily') { $script:AppUsage.Daily = @{} } else { $script:AppUsage.Monthly = @{} }
-            Save-AppUsage
-            & $renderView
+    $script:histCtx.TxtSearch.Add_TextChanged({ if ($script:appHistoryRefreshAction) { & $script:appHistoryRefreshAction } })
+    $script:histCtx.BtnRefreshHist.Add_Click({ if ($script:appHistoryRefreshAction) { & $script:appHistoryRefreshAction } })
+    $script:histCtx.BtnExportCsv.Add_Click({
+        if ($script:histCtx) {
+            $expPeriod = if ($script:histCtx.Tab -eq 'Daily') { 'Daily' } else { 'Monthly' }
+            Export-AppUsageCsv $expPeriod
         }
     })
-    $btnCloseHist.Add_Click({ $hWin.Close() })
+    $script:histCtx.BtnResetPeriod.Add_Click({
+        if (-not $script:histCtx) { return }
+        $label = if ($script:histCtx.Tab -eq 'Daily') { "today's" } else { "this month's" }
+        $ans = [System.Windows.MessageBox]::Show("Reset $label per-app usage history?", "NetSpeedTaskbar", [System.Windows.MessageBoxButton]::YesNo, [System.Windows.MessageBoxImage]::Question)
+        if ($ans -eq [System.Windows.MessageBoxResult]::Yes) {
+            if ($script:histCtx.Tab -eq 'Daily') { $script:AppUsage.Daily = @{} } else { $script:AppUsage.Monthly = @{} }
+            Save-AppUsage
+            if ($script:appHistoryRefreshAction) { & $script:appHistoryRefreshAction }
+        }
+    })
+    $script:histCtx.BtnCloseHist.Add_Click({ if ($script:histCtx -and $script:histCtx.Win) { $script:histCtx.Win.Close() } })
     $hWin.Add_Closed({
         $script:appHistoryWindow = $null
         $script:appHistoryRefreshAction = $null
+        $script:histCtx = $null
     })
 
-    & $renderView
     $hWin.Show()
+    & $script:appHistoryRefreshAction
 }
 
 # Per-App Usage History Right-Click Submenu

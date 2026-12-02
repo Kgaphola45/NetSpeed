@@ -184,7 +184,7 @@ if ($iscc -and (Test-Path $issFile)) {
     if ($LASTEXITCODE -ne 0) { throw "Inno Setup build failed (exit code $LASTEXITCODE)" }
     $setupExePath = Join-Path $releaseDir "NetSpeedTaskbar-Setup-v$ver.exe"
 } else {
-    Write-Host "  Inno Setup (ISCC.exe) not installed — packaged standalone Install-NetSpeedTaskbar.exe + portable ZIP." -ForegroundColor DarkGray
+    Write-Host "  Inno Setup (ISCC.exe) not installed - packaged standalone Install-NetSpeedTaskbar.exe + portable ZIP." -ForegroundColor DarkGray
 }
 
 # Step 10 & 11: Sign and verify final installer
