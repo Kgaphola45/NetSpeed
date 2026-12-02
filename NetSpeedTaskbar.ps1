@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     NetSpeedTaskbar - Windows 11 Native Network Speed Taskbar Widget
 .DESCRIPTION
@@ -4279,43 +4279,44 @@ function Show-SmartAlertsWindow {
     $aWin = [System.Windows.Markup.XamlReader]::Load($aReader)
     $script:smartAlertWindow = $aWin
 
-    $chkPing        = $aWin.FindName('ChkAlertPing')
-    $txtPing        = $aWin.FindName('TxtAlertPing')
-    $chkLoss        = $aWin.FindName('ChkAlertLoss')
-    $txtLoss        = $aWin.FindName('TxtAlertLoss')
-    $chkSpeed       = $aWin.FindName('ChkAlertSpeed')
-    $txtSpeed       = $aWin.FindName('TxtAlertSpeed')
-    $chkSpeedActive = $aWin.FindName('ChkAlertSpeedActive')
-    $chkDisc        = $aWin.FindName('ChkAlertDisc')
-    $txtDisc        = $aWin.FindName('TxtAlertDisc')
-    $txtCooldown    = $aWin.FindName('TxtAlertCooldown')
-    $alertLogPanel  = $aWin.FindName('AlertLogPanel')
-    $btnClearLog    = $aWin.FindName('BtnClearAlertLog')
-    $btnTestAlert   = $aWin.FindName('BtnTestAlert')
-    $btnSaveAlerts  = $aWin.FindName('BtnSaveAlerts')
-    $btnCloseAlerts = $aWin.FindName('BtnCloseAlerts')
+    $script:alertCtx = @{
+        Win            = $aWin
+        ChkPing        = $aWin.FindName('ChkAlertPing')
+        TxtPing        = $aWin.FindName('TxtAlertPing')
+        ChkLoss        = $aWin.FindName('ChkAlertLoss')
+        TxtLoss        = $aWin.FindName('TxtAlertLoss')
+        ChkSpeed       = $aWin.FindName('ChkAlertSpeed')
+        TxtSpeed       = $aWin.FindName('TxtAlertSpeed')
+        ChkSpeedActive = $aWin.FindName('ChkAlertSpeedActive')
+        ChkDisc        = $aWin.FindName('ChkAlertDisc')
+        TxtDisc        = $aWin.FindName('TxtAlertDisc')
+        TxtCooldown    = $aWin.FindName('TxtAlertCooldown')
+        AlertLogPanel  = $aWin.FindName('AlertLogPanel')
+    }
 
     # Populate current config values
-    $chkPing.IsChecked        = [bool]$script:Config.AlertPingEnabled
-    $txtPing.Text             = [string]$script:Config.AlertPingThresholdMs
-    $chkLoss.IsChecked        = [bool]$script:Config.AlertLossEnabled
-    $txtLoss.Text             = [string]$script:Config.AlertLossThresholdPct
-    $chkSpeed.IsChecked       = [bool]$script:Config.AlertLowSpeedEnabled
-    $txtSpeed.Text            = [string]$script:Config.AlertLowSpeedThresholdMbps
-    $chkSpeedActive.IsChecked = [bool]$script:Config.AlertLowSpeedActiveOnly
-    $chkDisc.IsChecked        = [bool]$script:Config.AlertDisconnectEnabled
-    $txtDisc.Text             = [string]$script:Config.AlertDisconnectSeconds
-    $txtCooldown.Text         = [string]$script:Config.AlertCooldownSeconds
+    $script:alertCtx.ChkPing.IsChecked        = [bool]$script:Config.AlertPingEnabled
+    $script:alertCtx.TxtPing.Text             = [string]$script:Config.AlertPingThresholdMs
+    $script:alertCtx.ChkLoss.IsChecked        = [bool]$script:Config.AlertLossEnabled
+    $script:alertCtx.TxtLoss.Text             = [string]$script:Config.AlertLossThresholdPct
+    $script:alertCtx.ChkSpeed.IsChecked       = [bool]$script:Config.AlertLowSpeedEnabled
+    $script:alertCtx.TxtSpeed.Text            = [string]$script:Config.AlertLowSpeedThresholdMbps
+    $script:alertCtx.ChkSpeedActive.IsChecked = [bool]$script:Config.AlertLowSpeedActiveOnly
+    $script:alertCtx.ChkDisc.IsChecked        = [bool]$script:Config.AlertDisconnectEnabled
+    $script:alertCtx.TxtDisc.Text             = [string]$script:Config.AlertDisconnectSeconds
+    $script:alertCtx.TxtCooldown.Text         = [string]$script:Config.AlertCooldownSeconds
 
-    $renderAlertLog = {
-        $alertLogPanel.Children.Clear()
+    $script:smartAlertLogRefreshAction = {
+        $ctx = $script:alertCtx
+        if (-not $ctx -or -not $ctx.AlertLogPanel) { return }
+        $ctx.AlertLogPanel.Children.Clear()
         if ($script:smartAlertLog.Count -eq 0) {
             $tb = New-Object System.Windows.Controls.TextBlock
             $tb.Text = 'No Smart Alerts triggered in this session yet.'
             $tb.Foreground = $brushConverter.ConvertFromString('#6C7F94')
             $tb.FontSize = 11
             $tb.Margin = New-Object System.Windows.Thickness(6, 12, 6, 6)
-            $alertLogPanel.Children.Add($tb) | Out-Null
+            $ctx.AlertLogPanel.Children.Add($tb) | Out-Null
             return
         }
         foreach ($entry in $script:smartAlertLog) {
@@ -4331,59 +4332,63 @@ function Show-SmartAlertsWindow {
             } else {
                 $brushConverter.ConvertFromString('#FFA447')
             }
-            $alertLogPanel.Children.Add($row) | Out-Null
+            $ctx.AlertLogPanel.Children.Add($row) | Out-Null
         }
     }
-    $script:smartAlertLogRefreshAction = $renderAlertLog
-    & $renderAlertLog
+    & $script:smartAlertLogRefreshAction
 
-    $btnClearLog.Add_Click({
+    $aWin.FindName('BtnClearAlertLog').Add_Click({
         $script:smartAlertLog.Clear()
-        & $renderAlertLog
+        if ($script:smartAlertLogRefreshAction) { & $script:smartAlertLogRefreshAction }
     })
 
-    $btnTestAlert.Add_Click({
+    $aWin.FindName('BtnTestAlert').Add_Click({
         $script:smartAlertState.LastFired.Remove('TestAlert')
         [void](Invoke-SmartAlertFire 'TestAlert' 'Smart Alert Test' 'Notifications are working! Your configured alert rules will appear here.' 'Info')
     })
 
-    $btnSaveAlerts.Add_Click({
+    $aWin.FindName('BtnSaveAlerts').Add_Click({
+        $ctx = $script:alertCtx
+        if (-not $ctx) { return }
         $pVal = 0; $lVal = 0.0; $sVal = 0.0; $dVal = 0; $cVal = 0
-        if (-not [int]::TryParse($txtPing.Text.Trim(), [ref]$pVal) -or $pVal -lt 10) {
+        if (-not [int]::TryParse($ctx.TxtPing.Text.Trim(), [ref]$pVal) -or $pVal -lt 10) {
             [System.Windows.MessageBox]::Show("Ping threshold must be an integer >= 10 ms.", "NetSpeedTaskbar", [System.Windows.MessageBoxButton]::OK, [System.Windows.MessageBoxImage]::Warning) | Out-Null; return
         }
-        if (-not [double]::TryParse($txtLoss.Text.Trim(), [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$lVal) -or $lVal -le 0 -or $lVal -gt 100) {
+        if (-not [double]::TryParse($ctx.TxtLoss.Text.Trim(), [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$lVal) -or $lVal -le 0 -or $lVal -gt 100) {
             [System.Windows.MessageBox]::Show("Packet loss threshold must be between 0.1 and 100%.", "NetSpeedTaskbar", [System.Windows.MessageBoxButton]::OK, [System.Windows.MessageBoxImage]::Warning) | Out-Null; return
         }
-        if (-not [double]::TryParse($txtSpeed.Text.Trim(), [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$sVal) -or $sVal -le 0) {
+        if (-not [double]::TryParse($ctx.TxtSpeed.Text.Trim(), [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$sVal) -or $sVal -le 0) {
             [System.Windows.MessageBox]::Show("Download speed threshold must be > 0 Mbps.", "NetSpeedTaskbar", [System.Windows.MessageBoxButton]::OK, [System.Windows.MessageBoxImage]::Warning) | Out-Null; return
         }
-        if (-not [int]::TryParse($txtDisc.Text.Trim(), [ref]$dVal) -or $dVal -lt 5) {
+        if (-not [int]::TryParse($ctx.TxtDisc.Text.Trim(), [ref]$dVal) -or $dVal -lt 5) {
             [System.Windows.MessageBox]::Show("Disconnect duration must be an integer >= 5 seconds.", "NetSpeedTaskbar", [System.Windows.MessageBoxButton]::OK, [System.Windows.MessageBoxImage]::Warning) | Out-Null; return
         }
-        if (-not [int]::TryParse($txtCooldown.Text.Trim(), [ref]$cVal) -or $cVal -lt 10) {
+        if (-not [int]::TryParse($ctx.TxtCooldown.Text.Trim(), [ref]$cVal) -or $cVal -lt 10) {
             [System.Windows.MessageBox]::Show("Cooldown must be an integer >= 10 seconds.", "NetSpeedTaskbar", [System.Windows.MessageBoxButton]::OK, [System.Windows.MessageBoxImage]::Warning) | Out-Null; return
         }
 
-        $script:Config.AlertPingEnabled           = [bool]$chkPing.IsChecked
+        $script:Config.AlertPingEnabled           = [bool]$ctx.ChkPing.IsChecked
         $script:Config.AlertPingThresholdMs       = $pVal
-        $script:Config.AlertLossEnabled           = [bool]$chkLoss.IsChecked
+        $script:Config.AlertLossEnabled           = [bool]$ctx.ChkLoss.IsChecked
         $script:Config.AlertLossThresholdPct      = $lVal
-        $script:Config.AlertLowSpeedEnabled       = [bool]$chkSpeed.IsChecked
+        $script:Config.AlertLowSpeedEnabled       = [bool]$ctx.ChkSpeed.IsChecked
         $script:Config.AlertLowSpeedThresholdMbps = $sVal
-        $script:Config.AlertLowSpeedActiveOnly    = [bool]$chkSpeedActive.IsChecked
-        $script:Config.AlertDisconnectEnabled     = [bool]$chkDisc.IsChecked
+        $script:Config.AlertLowSpeedActiveOnly    = [bool]$ctx.ChkSpeedActive.IsChecked
+        $script:Config.AlertDisconnectEnabled     = [bool]$ctx.ChkDisc.IsChecked
         $script:Config.AlertDisconnectSeconds     = $dVal
         $script:Config.AlertCooldownSeconds       = $cVal
         Save-Config
         if ($script:updateSmartAlertsMenuAction) { & $script:updateSmartAlertsMenuAction }
-        $aWin.Close()
+        if ($ctx.Win) { $ctx.Win.Close() }
     })
 
-    $btnCloseAlerts.Add_Click({ $aWin.Close() })
+    $aWin.FindName('BtnCloseAlerts').Add_Click({
+        if ($script:alertCtx -and $script:alertCtx.Win) { $script:alertCtx.Win.Close() }
+    })
     $aWin.Add_Closed({
         $script:smartAlertWindow = $null
         $script:smartAlertLogRefreshAction = $null
+        $script:alertCtx = $null
     })
     $aWin.Show()
 }
@@ -4595,100 +4600,106 @@ function Show-MiniDashboardWindow {
         $mWin.Top  = [Math]::Max(20, $work.Bottom - 178)
     }
 
-    $miniRoot        = $mWin.FindName('MiniRoot')
-    $miniStatusDot   = $mWin.FindName('MiniStatusDot')
-    $miniStatusText  = $mWin.FindName('MiniStatusText')
-    $miniQualBadge   = $mWin.FindName('MiniQualBadge')
-    $miniQualText    = $mWin.FindName('MiniQualText')
-    $btnMiniStats    = $mWin.FindName('BtnMiniAnalytics')
-    $btnMiniClose    = $mWin.FindName('BtnMiniClose')
-    $miniDownVal     = $mWin.FindName('MiniDownVal')
-    $miniDownUnit    = $mWin.FindName('MiniDownUnit')
-    $miniUpVal       = $mWin.FindName('MiniUpVal')
-    $miniUpUnit      = $mWin.FindName('MiniUpUnit')
-    $miniPingText    = $mWin.FindName('MiniPingText')
-    $miniLossText    = $mWin.FindName('MiniLossText')
-    $miniJitterText  = $mWin.FindName('MiniJitterText')
-    $miniGraphDown   = $mWin.FindName('MiniGraphDown')
-    $miniGraphUp     = $mWin.FindName('MiniGraphUp')
+    $script:miniCtx = @{
+        Win        = $mWin
+        StatusDot  = $mWin.FindName('MiniStatusDot')
+        StatusText = $mWin.FindName('MiniStatusText')
+        QualBadge  = $mWin.FindName('MiniQualBadge')
+        QualText   = $mWin.FindName('MiniQualText')
+        DownVal    = $mWin.FindName('MiniDownVal')
+        DownUnit   = $mWin.FindName('MiniDownUnit')
+        UpVal      = $mWin.FindName('MiniUpVal')
+        UpUnit     = $mWin.FindName('MiniUpUnit')
+        PingText   = $mWin.FindName('MiniPingText')
+        LossText   = $mWin.FindName('MiniLossText')
+        JitterText = $mWin.FindName('MiniJitterText')
+        GraphDown  = $mWin.FindName('MiniGraphDown')
+        GraphUp    = $mWin.FindName('MiniGraphUp')
+    }
 
-    $miniRoot.Add_MouseLeftButtonDown({
+    $mWin.FindName('MiniRoot').Add_MouseLeftButtonDown({
         try {
-            $mWin.DragMove()
-            $script:Config.MiniDashLeft = $mWin.Left
-            $script:Config.MiniDashTop  = $mWin.Top
-            Save-Config
+            if ($script:miniCtx -and $script:miniCtx.Win) {
+                $script:miniCtx.Win.DragMove()
+                $script:Config.MiniDashLeft = $script:miniCtx.Win.Left
+                $script:Config.MiniDashTop  = $script:miniCtx.Win.Top
+                Save-Config
+            }
         } catch { }
     })
 
     $mWin.Add_SourceInitialized({
         try {
-            $mh = (New-Object System.Windows.Interop.WindowInteropHelper($mWin)).Handle
-            $ex = [Win32]::GetWindowLong($mh, [Win32]::GWL_EXSTYLE).ToInt64()
-            [Win32]::SetWindowLong($mh, [Win32]::GWL_EXSTYLE, [IntPtr]($ex -bor [Win32]::WS_EX_TOOLWINDOW -bor [Win32]::WS_EX_NOACTIVATE)) | Out-Null
+            if ($script:miniCtx -and $script:miniCtx.Win) {
+                $mh = (New-Object System.Windows.Interop.WindowInteropHelper($script:miniCtx.Win)).Handle
+                $ex = [Win32]::GetWindowLong($mh, [Win32]::GWL_EXSTYLE).ToInt64()
+                [Win32]::SetWindowLong($mh, [Win32]::GWL_EXSTYLE, [IntPtr]($ex -bor [Win32]::WS_EX_TOOLWINDOW -bor [Win32]::WS_EX_NOACTIVATE)) | Out-Null
+            }
         } catch { }
     })
 
-    $btnMiniStats.Add_Click({ Show-AdvancedAnalyticsWindow })
-    $btnMiniClose.Add_Click({ Set-MiniDashboardVisible $false $true })
+    $mWin.FindName('BtnMiniAnalytics').Add_Click({ Show-AdvancedAnalyticsWindow })
+    $mWin.FindName('BtnMiniClose').Add_Click({ Set-MiniDashboardVisible $false $true })
     $mWin.Add_Closed({
         $script:miniDashWindow    = $null
         $script:miniDashUpdateAct = $null
+        $script:miniCtx           = $null
     })
 
     $script:miniDashUpdateAct = {
         param($fmtD, $fmtU, $qObj)
-        if (-not $mWin -or -not $mWin.IsLoaded) { return }
-        $miniDownVal.Text  = $fmtD.Val
-        $miniDownUnit.Text = $fmtD.Unit
-        $miniUpVal.Text    = $fmtU.Val
-        $miniUpUnit.Text   = $fmtU.Unit
+        $ctx = $script:miniCtx
+        if (-not $ctx -or -not $ctx.Win -or -not $ctx.Win.IsLoaded) { return }
+        $ctx.DownVal.Text  = $fmtD.Val
+        $ctx.DownUnit.Text = $fmtD.Unit
+        $ctx.UpVal.Text    = $fmtU.Val
+        $ctx.UpUnit.Text   = $fmtU.Unit
 
         # Status header
         if ($script:Config.HealthMonitorEnabled -and $script:healthData) {
-            $miniStatusText.Text = $script:healthData.ShortStatus
+            $ctx.StatusText.Text = $script:healthData.ShortStatus
             if ($script:healthData.OverallState -eq 'Healthy') {
-                $miniStatusDot.Fill = $brushConverter.ConvertFromString('#38E1B0')
+                $ctx.StatusDot.Fill = $brushConverter.ConvertFromString('#38E1B0')
             } elseif ($script:healthData.OverallState -eq 'Warn') {
-                $miniStatusDot.Fill = $brushConverter.ConvertFromString('#FFA447')
+                $ctx.StatusDot.Fill = $brushConverter.ConvertFromString('#FFA447')
             } else {
-                $miniStatusDot.Fill = $brushConverter.ConvertFromString('#FF4D4D')
+                $ctx.StatusDot.Fill = $brushConverter.ConvertFromString('#FF4D4D')
             }
         } elseif ($qObj -and $qObj.Score -gt 0) {
-            $miniStatusText.Text = 'Connected'
-            $miniStatusDot.Fill  = $brushConverter.ConvertFromString('#38E1B0')
+            $ctx.StatusText.Text = 'Connected'
+            $ctx.StatusDot.Fill  = $brushConverter.ConvertFromString('#38E1B0')
         } else {
-            $miniStatusText.Text = 'Disconnected'
-            $miniStatusDot.Fill  = $brushConverter.ConvertFromString('#FF4D4D')
+            $ctx.StatusText.Text = 'Disconnected'
+            $ctx.StatusDot.Fill  = $brushConverter.ConvertFromString('#FF4D4D')
         }
 
         if ($qObj) {
-            $miniQualText.Text   = "$($qObj.Score)"
-            $miniPingText.Text   = if ($qObj.LatencyMs -ge 0) { "$($qObj.LatencyMs) ms" } else { '-- ms' }
-            $miniLossText.Text   = ('{0:0.#}%' -f $qObj.LossPct)
-            $miniJitterText.Text = if ($qObj.JitterMs -ge 0) { "$($qObj.JitterMs) ms" } else { '-- ms' }
+            $ctx.QualText.Text   = "$($qObj.Score)"
+            $ctx.PingText.Text   = if ($qObj.LatencyMs -ge 0) { "$($qObj.LatencyMs) ms" } else { '-- ms' }
+            $ctx.LossText.Text   = ('{0:0.#}%' -f $qObj.LossPct)
+            $ctx.JitterText.Text = if ($qObj.JitterMs -ge 0) { "$($qObj.JitterMs) ms" } else { '-- ms' }
 
-            $miniLossText.Foreground = if ($qObj.LossPct -ge 5.0) { $brushConverter.ConvertFromString('#FF6B7A') } elseif ($qObj.LossPct -gt 0) { $brushConverter.ConvertFromString('#FFA447') } else { $brushConverter.ConvertFromString('#38E1B0') }
+            $ctx.LossText.Foreground = if ($qObj.LossPct -ge 5.0) { $brushConverter.ConvertFromString('#FF6B7A') } elseif ($qObj.LossPct -gt 0) { $brushConverter.ConvertFromString('#FFA447') } else { $brushConverter.ConvertFromString('#38E1B0') }
             switch ($qObj.Tier) {
                 'Excellent' {
-                    $miniQualBadge.Background  = $brushConverter.ConvertFromString('#2638E1B0')
-                    $miniQualBadge.BorderBrush = $brushConverter.ConvertFromString('#8038E1B0')
-                    $miniQualText.Foreground   = $brushConverter.ConvertFromString('#38E1B0')
+                    $ctx.QualBadge.Background  = $brushConverter.ConvertFromString('#2638E1B0')
+                    $ctx.QualBadge.BorderBrush = $brushConverter.ConvertFromString('#8038E1B0')
+                    $ctx.QualText.Foreground   = $brushConverter.ConvertFromString('#38E1B0')
                 }
                 'Good' {
-                    $miniQualBadge.Background  = $brushConverter.ConvertFromString('#2660CDFF')
-                    $miniQualBadge.BorderBrush = $brushConverter.ConvertFromString('#8060CDFF')
-                    $miniQualText.Foreground   = $brushConverter.ConvertFromString('#60CDFF')
+                    $ctx.QualBadge.Background  = $brushConverter.ConvertFromString('#2660CDFF')
+                    $ctx.QualBadge.BorderBrush = $brushConverter.ConvertFromString('#8060CDFF')
+                    $ctx.QualText.Foreground   = $brushConverter.ConvertFromString('#60CDFF')
                 }
                 'Fair' {
-                    $miniQualBadge.Background  = $brushConverter.ConvertFromString('#26FFA447')
-                    $miniQualBadge.BorderBrush = $brushConverter.ConvertFromString('#80FFA447')
-                    $miniQualText.Foreground   = $brushConverter.ConvertFromString('#FFA447')
+                    $ctx.QualBadge.Background  = $brushConverter.ConvertFromString('#26FFA447')
+                    $ctx.QualBadge.BorderBrush = $brushConverter.ConvertFromString('#80FFA447')
+                    $ctx.QualText.Foreground   = $brushConverter.ConvertFromString('#FFA447')
                 }
                 default {
-                    $miniQualBadge.Background  = $brushConverter.ConvertFromString('#26FF4D4D')
-                    $miniQualBadge.BorderBrush = $brushConverter.ConvertFromString('#80FF4D4D')
-                    $miniQualText.Foreground   = $brushConverter.ConvertFromString('#FF6B7A')
+                    $ctx.QualBadge.Background  = $brushConverter.ConvertFromString('#26FF4D4D')
+                    $ctx.QualBadge.BorderBrush = $brushConverter.ConvertFromString('#80FF4D4D')
+                    $ctx.QualText.Foreground   = $brushConverter.ConvertFromString('#FF6B7A')
                 }
             }
         }
@@ -4708,8 +4719,8 @@ function Show-MiniDashboardWindow {
                 $pD.Add((New-Object System.Windows.Point($x, [Math]::Max(2.0, $yD))))
                 $pU.Add((New-Object System.Windows.Point($x, [Math]::Max(2.0, $yU))))
             }
-            $miniGraphDown.Points = $pD
-            $miniGraphUp.Points   = $pU
+            $ctx.GraphDown.Points = $pD
+            $ctx.GraphUp.Points   = $pU
         }
     }
 
@@ -5311,6 +5322,7 @@ function Stop-RunningDiagnostics {
 
 function Invoke-FlushDnsCache {
     try {
+        if ($script:flushDnsCtx -and $script:flushDnsCtx.Ps) { return }
         $ps = [powershell]::Create()
         [void]$ps.AddScript({
             $p = New-Object System.Diagnostics.Process
@@ -5325,14 +5337,16 @@ function Invoke-FlushDnsCache {
             $p.WaitForExit(5000) | Out-Null
             return @{ Code = $p.ExitCode; Output = $out.Trim() }
         })
-        $ar = $ps.BeginInvoke()
         $t = New-Object System.Windows.Threading.DispatcherTimer
         $t.Interval = [TimeSpan]::FromMilliseconds(150)
+        $script:flushDnsCtx = @{ Ps = $ps; Ar = $ps.BeginInvoke(); Timer = $t }
         $t.Add_Tick({
-            if ($ar.IsCompleted) {
-                $t.Stop()
+            $ctx = $script:flushDnsCtx
+            if (-not $ctx) { return }
+            if ($ctx.Ar -and $ctx.Ar.IsCompleted) {
+                $ctx.Timer.Stop()
                 try {
-                    $r = ($ps.EndInvoke($ar))[0]
+                    $r = ($ctx.Ps.EndInvoke($ctx.Ar))[0]
                     if ($r -and $r.Code -eq 0) {
                         Show-CapNotification 'NetSpeedTaskbar - DNS Flushed' 'Windows DNS Resolver Cache was successfully flushed.' 'Info'
                         Add-NetworkEvent 'Info' 'Tools' 'Flushed Windows DNS Resolver Cache.'
@@ -5340,7 +5354,10 @@ function Invoke-FlushDnsCache {
                         Show-CapNotification 'NetSpeedTaskbar - Flush DNS' 'Could not flush DNS cache.' 'Warning'
                     }
                 } catch { }
-                finally { $ps.Dispose() }
+                finally {
+                    try { $ctx.Ps.Dispose() } catch { }
+                    $script:flushDnsCtx = $null
+                }
             }
         })
         $t.Start()
@@ -5371,23 +5388,26 @@ function Start-PublicIpLookup([System.Windows.Controls.MenuItem]$targetMenuItem)
 
         $pt = New-Object System.Windows.Threading.DispatcherTimer
         $pt.Interval = [TimeSpan]::FromMilliseconds(150)
+        $script:pubIpCtx = @{ Timer = $pt; TargetItem = $targetMenuItem }
         $pt.Add_Tick({
+            $ctx = $script:pubIpCtx
             if ($script:publicIpAsync -and $script:publicIpAsync.IsCompleted) {
-                $pt.Stop()
+                if ($ctx -and $ctx.Timer) { $ctx.Timer.Stop() }
                 try {
                     $res = ($script:publicIpPs.EndInvoke($script:publicIpAsync))[0]
                     if (-not [string]::IsNullOrWhiteSpace($res)) {
                         $script:cachedPublicIp = $res
-                        if ($targetMenuItem) { $targetMenuItem.Header = "Public IP: $res (Click to Copy)" }
+                        if ($ctx -and $ctx.TargetItem) { $ctx.TargetItem.Header = "Public IP: $res (Click to Copy)" }
                     } else {
-                        if ($targetMenuItem) { $targetMenuItem.Header = 'Public IP: Lookup Failed (Retry)' }
+                        if ($ctx -and $ctx.TargetItem) { $ctx.TargetItem.Header = 'Public IP: Lookup Failed (Retry)' }
                     }
                 } catch {
-                    if ($targetMenuItem) { $targetMenuItem.Header = 'Public IP: Lookup Failed (Retry)' }
+                    if ($ctx -and $ctx.TargetItem) { $ctx.TargetItem.Header = 'Public IP: Lookup Failed (Retry)' }
                 } finally {
                     if ($script:publicIpPs) { $script:publicIpPs.Dispose() }
                     $script:publicIpPs    = $null
                     $script:publicIpAsync = $null
+                    $script:pubIpCtx      = $null
                 }
             }
         })
@@ -5398,6 +5418,9 @@ function Start-PublicIpLookup([System.Windows.Controls.MenuItem]$targetMenuItem)
 }
 
 function Show-AboutWindow {
+    if ($script:aboutWindow -and $script:aboutWindow.IsLoaded) {
+        try { $script:aboutWindow.Activate() | Out-Null; return } catch { $script:aboutWindow = $null }
+    }
     $aboutXaml = @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
@@ -5434,9 +5457,11 @@ function Show-AboutWindow {
 "@
     $r = [System.Xml.XmlReader]::Create([System.IO.StringReader]::new($aboutXaml))
     $aw = [System.Windows.Markup.XamlReader]::Load($r)
+    $script:aboutWindow = $aw
     $aw.FindName('AboutConfigPath').Text = "Config: $configDir"
     $aw.FindName('BtnAboutOpenCfg').Add_Click({ try { Start-Process explorer.exe $configDir } catch { } })
-    $aw.FindName('BtnAboutClose').Add_Click({ $aw.Close() })
+    $aw.FindName('BtnAboutClose').Add_Click({ if ($script:aboutWindow) { $script:aboutWindow.Close() } })
+    $aw.Add_Closed({ $script:aboutWindow = $null })
     $aw.Show()
 }
 
@@ -5548,17 +5573,6 @@ function Show-NetworkDiagnosticsWindow {
     $dWin = [System.Windows.Markup.XamlReader]::Load($dReader)
     $script:diagWindow = $dWin
 
-    $diagTitle        = $dWin.FindName('DiagTitle')
-    $diagSubtitle     = $dWin.FindName('DiagSubtitle')
-    $diagOverallBadge = $dWin.FindName('DiagOverallBadge')
-    $diagOverallText  = $dWin.FindName('DiagOverallText')
-    $diagProgress     = $dWin.FindName('DiagProgress')
-    $diagResultsPanel = $dWin.FindName('DiagResultsPanel')
-    $btnDiagRerun     = $dWin.FindName('BtnDiagRerun')
-    $btnDiagCancel    = $dWin.FindName('BtnDiagCancel')
-    $btnDiagCopy      = $dWin.FindName('BtnDiagCopy')
-    $btnDiagClose     = $dWin.FindName('BtnDiagClose')
-
     $titleMap = @{
         'Full'       = 'Full Network Diagnostics'
         'Internet'   = 'Internet Connection Test'
@@ -5568,7 +5582,24 @@ function Show-NetworkDiagnosticsWindow {
         'Dns'        = 'DNS Resolution Test'
         'Traceroute' = "Traceroute to $CustomTarget"
     }
-    $diagTitle.Text = if ($titleMap.ContainsKey($TestType)) { $titleMap[$TestType] } else { 'Network Diagnostics' }
+    $resolvedTitle = if ($titleMap.ContainsKey($TestType)) { $titleMap[$TestType] } else { 'Network Diagnostics' }
+
+    $script:diagCtx = @{
+        Win          = $dWin
+        TestType     = $TestType
+        CustomTarget = $CustomTarget
+        Title        = $dWin.FindName('DiagTitle')
+        Subtitle     = $dWin.FindName('DiagSubtitle')
+        OverallBadge = $dWin.FindName('DiagOverallBadge')
+        OverallText  = $dWin.FindName('DiagOverallText')
+        Progress     = $dWin.FindName('DiagProgress')
+        ResultsPanel = $dWin.FindName('DiagResultsPanel')
+        BtnRerun     = $dWin.FindName('BtnDiagRerun')
+        BtnCancel    = $dWin.FindName('BtnDiagCancel')
+        BtnCopy      = $dWin.FindName('BtnDiagCopy')
+        BtnClose     = $dWin.FindName('BtnDiagClose')
+    }
+    $script:diagCtx.Title.Text = $resolvedTitle
 
     # Snapshot current interface info on main thread
     $activeIfaces = Get-TargetInterfaces
@@ -5586,8 +5617,10 @@ function Show-NetworkDiagnosticsWindow {
 
     $script:lastDiagResults = @()
 
-    $addResultCard = {
+    $script:diagAddCard = {
         param($item)
+        $ctx = $script:diagCtx
+        if (-not $ctx -or -not $ctx.ResultsPanel) { return }
         $cBg = $brushConverter.ConvertFromString('#252525')
         $cBd = $brushConverter.ConvertFromString('#20FFFFFF')
         $statusColor = switch ($item.Status) {
@@ -5630,12 +5663,12 @@ function Show-NetworkDiagnosticsWindow {
             $sp.Children.Add($tInfo) | Out-Null
         }
         $card.Child = $sp
-        $diagResultsPanel.Children.Add($card) | Out-Null
+        $ctx.ResultsPanel.Children.Add($card) | Out-Null
     }
 
     $script:diagCancelFlag = $false
-    $btnDiagCancel.IsEnabled = $true
-    $btnDiagRerun.IsEnabled  = $false
+    $script:diagCtx.BtnCancel.IsEnabled = $true
+    $script:diagCtx.BtnRerun.IsEnabled  = $false
 
     $ps = [powershell]::Create()
     [void]$ps.AddScript({
@@ -5803,49 +5836,52 @@ function Show-NetworkDiagnosticsWindow {
     $poll = New-Object System.Windows.Threading.DispatcherTimer
     $poll.Interval = [TimeSpan]::FromMilliseconds(150)
     $poll.Add_Tick({
+        $ctx = $script:diagCtx
         if ($script:diagAsync -and $script:diagAsync.IsCompleted) {
-            $poll.Stop()
-            $script:diagPollTimer = $null
-            $diagProgress.IsIndeterminate = $false
-            $diagProgress.Value = 100
-            $btnDiagCancel.IsEnabled = $false
-            $btnDiagRerun.IsEnabled  = $true
+            if ($script:diagPollTimer) { $script:diagPollTimer.Stop(); $script:diagPollTimer = $null }
+            if ($ctx) {
+                $ctx.Progress.IsIndeterminate = $false
+                $ctx.Progress.Value = 100
+                $ctx.BtnCancel.IsEnabled = $false
+                $ctx.BtnRerun.IsEnabled  = $true
+            }
 
             try {
                 $res = @($script:diagPs.EndInvoke($script:diagAsync))
                 $script:lastDiagResults = $res
-                $diagResultsPanel.Children.Clear()
+                if ($ctx) {
+                    $ctx.ResultsPanel.Children.Clear()
+                    $failCnt = 0; $warnCnt = 0
+                    foreach ($item in $res) {
+                        if ($null -eq $item) { continue }
+                        if ($item.Status -eq 'Failure') { $failCnt++ }
+                        elseif ($item.Status -eq 'Warning') { $warnCnt++ }
+                        & $script:diagAddCard $item
+                    }
 
-                $failCnt = 0; $warnCnt = 0
-                foreach ($item in $res) {
-                    if ($null -eq $item) { continue }
-                    if ($item.Status -eq 'Failure') { $failCnt++ }
-                    elseif ($item.Status -eq 'Warning') { $warnCnt++ }
-                    & $addResultCard $item
-                }
-
-                $diagSubtitle.Text = "Completed at $([DateTime]::Now.ToString('HH:mm:ss'))  ·  $($res.Count) check(s)"
-                if ($failCnt -gt 0) {
-                    $diagOverallText.Text        = "$failCnt Issue(s) Found"
-                    $diagOverallBadge.Background  = $brushConverter.ConvertFromString('#26FF4D4D')
-                    $diagOverallBadge.BorderBrush = $brushConverter.ConvertFromString('#80FF4D4D')
-                    $diagOverallText.Foreground   = $brushConverter.ConvertFromString('#FF6B7A')
-                    Add-NetworkEvent 'Error' 'Diagnostics' "$($diagTitle.Text): $failCnt failure(s) detected."
-                } elseif ($warnCnt -gt 0) {
-                    $diagOverallText.Text        = "$warnCnt Warning(s)"
-                    $diagOverallBadge.Background  = $brushConverter.ConvertFromString('#26FFA447')
-                    $diagOverallBadge.BorderBrush = $brushConverter.ConvertFromString('#80FFA447')
-                    $diagOverallText.Foreground   = $brushConverter.ConvertFromString('#FFA447')
-                    Add-NetworkEvent 'Warning' 'Diagnostics' "$($diagTitle.Text): $warnCnt warning(s)."
-                } else {
-                    $diagOverallText.Text        = 'All Passed'
-                    $diagOverallBadge.Background  = $brushConverter.ConvertFromString('#2638E1B0')
-                    $diagOverallBadge.BorderBrush = $brushConverter.ConvertFromString('#8038E1B0')
-                    $diagOverallText.Foreground   = $brushConverter.ConvertFromString('#38E1B0')
-                    Add-NetworkEvent 'Info' 'Diagnostics' "$($diagTitle.Text): All checks healthy."
+                    $ctx.Subtitle.Text = "Completed at $([DateTime]::Now.ToString('HH:mm:ss'))  ·  $($res.Count) check(s)"
+                    if ($failCnt -gt 0) {
+                        $ctx.OverallText.Text        = "$failCnt Issue(s) Found"
+                        $ctx.OverallBadge.Background  = $brushConverter.ConvertFromString('#26FF4D4D')
+                        $ctx.OverallBadge.BorderBrush = $brushConverter.ConvertFromString('#80FF4D4D')
+                        $ctx.OverallText.Foreground   = $brushConverter.ConvertFromString('#FF6B7A')
+                        Add-NetworkEvent 'Error' 'Diagnostics' "$($ctx.Title.Text): $failCnt failure(s) detected."
+                    } elseif ($warnCnt -gt 0) {
+                        $ctx.OverallText.Text        = "$warnCnt Warning(s)"
+                        $ctx.OverallBadge.Background  = $brushConverter.ConvertFromString('#26FFA447')
+                        $ctx.OverallBadge.BorderBrush = $brushConverter.ConvertFromString('#80FFA447')
+                        $ctx.OverallText.Foreground   = $brushConverter.ConvertFromString('#FFA447')
+                        Add-NetworkEvent 'Warning' 'Diagnostics' "$($ctx.Title.Text): $warnCnt warning(s)."
+                    } else {
+                        $ctx.OverallText.Text        = 'All Passed'
+                        $ctx.OverallBadge.Background  = $brushConverter.ConvertFromString('#2638E1B0')
+                        $ctx.OverallBadge.BorderBrush = $brushConverter.ConvertFromString('#8038E1B0')
+                        $ctx.OverallText.Foreground   = $brushConverter.ConvertFromString('#38E1B0')
+                        Add-NetworkEvent 'Info' 'Diagnostics' "$($ctx.Title.Text): All checks healthy."
+                    }
                 }
             } catch {
-                $diagOverallText.Text = 'Cancelled'
+                if ($ctx) { $ctx.OverallText.Text = 'Cancelled' }
             } finally {
                 if ($script:diagPs) { $script:diagPs.Dispose(); $script:diagPs = $null; $script:diagAsync = $null }
             }
@@ -5854,29 +5890,40 @@ function Show-NetworkDiagnosticsWindow {
     $script:diagPollTimer = $poll
     $poll.Start()
 
-    $btnDiagCancel.Add_Click({
+    $script:diagCtx.BtnCancel.Add_Click({
         Stop-RunningDiagnostics
-        $diagProgress.IsIndeterminate = $false
-        $diagOverallText.Text = 'Cancelled'
-        $diagSubtitle.Text    = 'Diagnostic cancelled by user.'
-        $btnDiagCancel.IsEnabled = $false
-        $btnDiagRerun.IsEnabled  = $true
+        $ctx = $script:diagCtx
+        if ($ctx) {
+            $ctx.Progress.IsIndeterminate = $false
+            $ctx.OverallText.Text = 'Cancelled'
+            $ctx.Subtitle.Text    = 'Diagnostic cancelled by user.'
+            $ctx.BtnCancel.IsEnabled = $false
+            $ctx.BtnRerun.IsEnabled  = $true
+        }
     })
-    $btnDiagRerun.Add_Click({ Show-NetworkDiagnosticsWindow -TestType $TestType -CustomTarget $CustomTarget })
-    $btnDiagCopy.Add_Click({
+    $script:diagCtx.BtnRerun.Add_Click({
+        $ctx = $script:diagCtx
+        if ($ctx) { Show-NetworkDiagnosticsWindow -TestType $ctx.TestType -CustomTarget $ctx.CustomTarget }
+    })
+    $script:diagCtx.BtnCopy.Add_Click({
         try {
-            $lines = @("NetSpeedTaskbar - $($diagTitle.Text) ($([DateTime]::Now.ToString('yyyy-MM-dd HH:mm:ss')))", "------------------------------------------------------------")
+            $ctx = $script:diagCtx
+            $tTitle = if ($ctx) { $ctx.Title.Text } else { 'Network Diagnostics' }
+            $lines = @("NetSpeedTaskbar - $tTitle ($([DateTime]::Now.ToString('yyyy-MM-dd HH:mm:ss')))", "------------------------------------------------------------")
             foreach ($r in $script:lastDiagResults) {
                 $lines += ("[{0}] {1} ({2}) - {3}" -f $r.Status, $r.Name, $r.ResponseTime, $r.Info)
             }
             [System.Windows.Clipboard]::SetText(($lines -join "`r`n"))
-            $diagSubtitle.Text = 'Diagnostic report copied to clipboard.'
+            if ($ctx) { $ctx.Subtitle.Text = 'Diagnostic report copied to clipboard.' }
         } catch { }
     })
-    $btnDiagClose.Add_Click({ $dWin.Close() })
+    $script:diagCtx.BtnClose.Add_Click({
+        if ($script:diagCtx -and $script:diagCtx.Win) { $script:diagCtx.Win.Close() }
+    })
     $dWin.Add_Closed({
         Stop-RunningDiagnostics
         $script:diagWindow = $null
+        $script:diagCtx    = $null
     })
 
     $dWin.Show()
