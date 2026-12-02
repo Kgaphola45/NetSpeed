@@ -145,6 +145,270 @@ public static class Win32 {
             return new int[] { code, (int)sw.ElapsedMilliseconds };
         });
     }
+
+    // -------------------------------------------------------------------------
+    // Native Windows WLAN API (wlanapi.dll) for Wi-Fi Signal, Link Speed, Band & Channel
+    // -------------------------------------------------------------------------
+    public class WlanDetails {
+        public bool Connected { get; set; }
+        public string Ssid { get; set; }
+        public int SignalQuality { get; set; }
+        public int RssiDbm { get; set; }
+        public double RxMbps { get; set; }
+        public double TxMbps { get; set; }
+        public int Channel { get; set; }
+        public string Band { get; set; }
+        public int FrequencyKHz { get; set; }
+        public string PhyLabel { get; set; }
+    }
+
+    [DllImport("wlanapi.dll")]
+    private static extern uint WlanOpenHandle(uint dwClientVersion, IntPtr pReserved, out uint pdwNegotiatedVersion, out IntPtr phClientHandle);
+
+    [DllImport("wlanapi.dll")]
+    private static extern uint WlanCloseHandle(IntPtr hClientHandle, IntPtr pReserved);
+
+    [DllImport("wlanapi.dll")]
+    private static extern uint WlanEnumInterfaces(IntPtr hClientHandle, IntPtr pReserved, out IntPtr ppInterfaceList);
+
+    [DllImport("wlanapi.dll")]
+    private static extern uint WlanQueryInterface(IntPtr hClientHandle, ref Guid pInterfaceGuid, uint OpCode, IntPtr pReserved, out uint pdwDataSize, out IntPtr ppData, IntPtr pWlanOpcodeValueType);
+
+    [DllImport("wlanapi.dll")]
+    private static extern uint WlanGetNetworkBssList(IntPtr hClientHandle, ref Guid pInterfaceGuid, IntPtr pDot11Ssid, uint dot11BssType, bool bSecurityEnabled, IntPtr pReserved, out IntPtr ppWlanBssList);
+
+    [DllImport("wlanapi.dll")]
+    private static extern void WlanFreeMemory(IntPtr pMemory);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct WLAN_INTERFACE_INFO {
+        public Guid InterfaceGuid;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)]
+        public string strInterfaceDescription;
+        public uint isState;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DOT11_SSID {
+        public uint uSSIDLength;
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 32)]
+        public byte[] ucSSID;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WLAN_ASSOCIATION_ATTRIBUTES {
+        public DOT11_SSID dot11Ssid;
+        public uint dot11BssType;
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 6)]
+        public byte[] dot11Bssid;
+        public uint dot11PhyType;
+        public uint uDot11PhyIndex;
+        public uint wlanSignalQuality;
+        public uint ulRxRate;
+        public uint ulTxRate;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WLAN_SECURITY_ATTRIBUTES {
+        [MarshalAs(UnmanagedType.Bool)]
+        public bool bSecurityEnabled;
+        [MarshalAs(UnmanagedType.Bool)]
+        public bool bOneXEnabled;
+        public uint dot11AuthAlgorithm;
+        public uint dot11CipherAlgorithm;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct WLAN_CONNECTION_ATTRIBUTES {
+        public uint isState;
+        public uint wlanConnectionMode;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)]
+        public string strProfileName;
+        public WLAN_ASSOCIATION_ATTRIBUTES wlanAssociationAttributes;
+        public WLAN_SECURITY_ATTRIBUTES wlanSecurityAttributes;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WLAN_RATE_SET {
+        public uint uRateSetLength;
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 126)]
+        public ushort[] usRateSet;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WLAN_BSS_ENTRY {
+        public DOT11_SSID dot11Ssid;
+        public uint uPhyId;
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 6)]
+        public byte[] dot11Bssid;
+        public uint dot11BssType;
+        public uint dot11BssPhyType;
+        public int lRssi;
+        public uint uLinkQuality;
+        [MarshalAs(UnmanagedType.U1)]
+        public byte bInRegDomain;
+        public ushort usBeaconPeriod;
+        public ulong ullTimestamp;
+        public ulong ullHostTimestamp;
+        public ushort usCapabilityInformation;
+        public uint ulChCenterFrequency;
+        public WLAN_RATE_SET wlanRateSet;
+        public uint ulIeOffset;
+        public uint ulIeSize;
+    }
+
+    private const uint WLAN_INTF_OPCODE_CURRENT_CONNECTION = 7;
+    private const uint WLAN_INTF_OPCODE_CHANNEL_NUMBER     = 8;
+    private const uint WLAN_INTF_OPCODE_RSSI               = 0x10000102;
+    private const uint WLAN_INTERFACE_STATE_CONNECTED      = 1;
+    private const uint DOT11_BSS_TYPE_ANY                  = 3;
+
+    private static string GetWifiPhyLabel(uint phyType) {
+        switch (phyType) {
+            case 4:  return "Wi-Fi 2";
+            case 5:  return "Wi-Fi 1";
+            case 6:  return "Wi-Fi 3";
+            case 7:  return "Wi-Fi 4";
+            case 8:  return "Wi-Fi 5";
+            case 10: return "Wi-Fi 6";
+            case 11: return "Wi-Fi 7";
+            default: return "";
+        }
+    }
+
+    private static string WifiFreqToBand(int freqKHz, int channel) {
+        if (freqKHz >= 5925000 && freqKHz <= 7125000) return "6 GHz";
+        if (freqKHz >= 4900000 && freqKHz < 5925000)  return "5 GHz";
+        if (freqKHz >= 2400000 && freqKHz <= 2500000) return "2.4 GHz";
+        if (channel >= 1 && channel <= 14)            return "2.4 GHz";
+        if (channel > 14)                             return "5 GHz";
+        return "--";
+    }
+
+    private static int WifiFreqToChannel(int freqKHz) {
+        if (freqKHz >= 2412000 && freqKHz <= 2472000) return (freqKHz - 2407000) / 5000;
+        if (freqKHz == 2484000)                       return 14;
+        if (freqKHz >= 5035000 && freqKHz <= 5885000) return (freqKHz - 5000000) / 5000;
+        if (freqKHz >= 5955000 && freqKHz <= 7115000) return (freqKHz - 5950000) / 5000;
+        return 0;
+    }
+
+    private static bool BssidEquals(byte[] a, byte[] b) {
+        if (a == null || b == null || a.Length < 6 || b.Length < 6) return false;
+        for (int i = 0; i < 6; i++) if (a[i] != b[i]) return false;
+        return true;
+    }
+
+    public static WlanDetails GetWifiDetails(string preferredInterfaceId) {
+        IntPtr hClient = IntPtr.Zero;
+        IntPtr pIfList = IntPtr.Zero;
+        try {
+            uint negVer;
+            if (WlanOpenHandle(2, IntPtr.Zero, out negVer, out hClient) != 0 || hClient == IntPtr.Zero) return null;
+            if (WlanEnumInterfaces(hClient, IntPtr.Zero, out pIfList) != 0 || pIfList == IntPtr.Zero) return null;
+
+            Guid preferredGuid = Guid.Empty;
+            bool hasPreferred = !string.IsNullOrEmpty(preferredInterfaceId) && Guid.TryParse(preferredInterfaceId, out preferredGuid);
+
+            int count = Marshal.ReadInt32(pIfList, 0);
+            int itemSize = Marshal.SizeOf(typeof(WLAN_INTERFACE_INFO));
+            IntPtr pBase = new IntPtr(pIfList.ToInt64() + 8);
+
+            // Prefer matching interface GUID first, then fall back to any connected Wi-Fi adapter
+            Guid selectedGuid = Guid.Empty;
+            for (int pass = 0; pass < 2 && selectedGuid == Guid.Empty; pass++) {
+                if (pass == 0 && !hasPreferred) continue;
+                for (int i = 0; i < count; i++) {
+                    IntPtr pItem = new IntPtr(pBase.ToInt64() + (long)i * itemSize);
+                    WLAN_INTERFACE_INFO info = (WLAN_INTERFACE_INFO)Marshal.PtrToStructure(pItem, typeof(WLAN_INTERFACE_INFO));
+                    if (info.isState != WLAN_INTERFACE_STATE_CONNECTED) continue;
+                    if (pass == 0 && info.InterfaceGuid != preferredGuid) continue;
+                    selectedGuid = info.InterfaceGuid;
+                    break;
+                }
+            }
+            if (selectedGuid == Guid.Empty) return null;
+
+            IntPtr pConn = IntPtr.Zero;
+            uint dataSize;
+            if (WlanQueryInterface(hClient, ref selectedGuid, WLAN_INTF_OPCODE_CURRENT_CONNECTION, IntPtr.Zero, out dataSize, out pConn, IntPtr.Zero) != 0 || pConn == IntPtr.Zero)
+                return null;
+
+            try {
+                WLAN_CONNECTION_ATTRIBUTES conn = (WLAN_CONNECTION_ATTRIBUTES)Marshal.PtrToStructure(pConn, typeof(WLAN_CONNECTION_ATTRIBUTES));
+                var assoc = conn.wlanAssociationAttributes;
+
+                string ssid = "";
+                if (assoc.dot11Ssid.uSSIDLength > 0 && assoc.dot11Ssid.ucSSID != null) {
+                    int len = (int)Math.Min(assoc.dot11Ssid.uSSIDLength, (uint)assoc.dot11Ssid.ucSSID.Length);
+                    ssid = System.Text.Encoding.UTF8.GetString(assoc.dot11Ssid.ucSSID, 0, len);
+                }
+
+                int channel = 0;
+                IntPtr pChan = IntPtr.Zero;
+                uint chanSize;
+                if (WlanQueryInterface(hClient, ref selectedGuid, WLAN_INTF_OPCODE_CHANNEL_NUMBER, IntPtr.Zero, out chanSize, out pChan, IntPtr.Zero) == 0 && pChan != IntPtr.Zero) {
+                    try { channel = Marshal.ReadInt32(pChan); } finally { WlanFreeMemory(pChan); }
+                }
+
+                int rssi = (int)Math.Round((assoc.wlanSignalQuality / 2.0) - 100.0);
+                IntPtr pRssi = IntPtr.Zero;
+                uint rssiSize;
+                if (WlanQueryInterface(hClient, ref selectedGuid, WLAN_INTF_OPCODE_RSSI, IntPtr.Zero, out rssiSize, out pRssi, IntPtr.Zero) == 0 && pRssi != IntPtr.Zero) {
+                    try { rssi = Marshal.ReadInt32(pRssi); } finally { WlanFreeMemory(pRssi); }
+                }
+
+                int freqKHz = 0;
+                IntPtr pBssList = IntPtr.Zero;
+                if (WlanGetNetworkBssList(hClient, ref selectedGuid, IntPtr.Zero, DOT11_BSS_TYPE_ANY, false, IntPtr.Zero, out pBssList) == 0 && pBssList != IntPtr.Zero) {
+                    try {
+                        int bssCount = Marshal.ReadInt32(pBssList, 4);
+                        int bssSize = Marshal.SizeOf(typeof(WLAN_BSS_ENTRY));
+                        IntPtr pBss = new IntPtr(pBssList.ToInt64() + 8);
+                        for (int b = 0; b < bssCount; b++) {
+                            WLAN_BSS_ENTRY entry = (WLAN_BSS_ENTRY)Marshal.PtrToStructure(pBss, typeof(WLAN_BSS_ENTRY));
+                            pBss = new IntPtr(pBss.ToInt64() + bssSize);
+                            if (BssidEquals(entry.dot11Bssid, assoc.dot11Bssid)) {
+                                freqKHz = (int)entry.ulChCenterFrequency;
+                                if (entry.lRssi < 0) rssi = entry.lRssi;
+                                if (freqKHz > 0) {
+                                    int freqChan = WifiFreqToChannel(freqKHz);
+                                    if (freqChan > 0) channel = freqChan;
+                                }
+                                break;
+                            }
+                        }
+                    } finally {
+                        WlanFreeMemory(pBssList);
+                    }
+                }
+
+                string band = WifiFreqToBand(freqKHz, channel);
+                string phy = GetWifiPhyLabel(assoc.dot11PhyType);
+                if (phy == "Wi-Fi 6" && band == "6 GHz") phy = "Wi-Fi 6E";
+
+                return new WlanDetails {
+                    Connected     = true,
+                    Ssid          = ssid,
+                    SignalQuality = (int)assoc.wlanSignalQuality,
+                    RssiDbm       = rssi,
+                    RxMbps        = Math.Round(assoc.ulRxRate / 1000.0, 0),
+                    TxMbps        = Math.Round(assoc.ulTxRate / 1000.0, 0),
+                    Channel       = channel,
+                    Band          = band,
+                    FrequencyKHz  = freqKHz,
+                    PhyLabel      = phy
+                };
+            } finally {
+                WlanFreeMemory(pConn);
+            }
+        } catch {
+            return null;
+        } finally {
+            if (pIfList != IntPtr.Zero) WlanFreeMemory(pIfList);
+            if (hClient != IntPtr.Zero) WlanCloseHandle(hClient, IntPtr.Zero);
+        }
+    }
 }
 "@
 if (-not ([System.Management.Automation.PSTypeName]'Win32').Type) {
@@ -496,6 +760,38 @@ $xaml = @"
                         <TextBlock Name="TipIpGateway" Grid.Column="1" HorizontalAlignment="Right" Text="-- / --" FontSize="10" Foreground="#D0E0F0"/>
                     </Grid>
 
+                    <!-- Wi-Fi Details (Signal, Link Speed, Band & Channel via Windows WLAN API) -->
+                    <StackPanel Name="TipWifiSection" Visibility="Collapsed" Margin="0,0,0,5">
+                        <Rectangle Height="1" Fill="#20FFFFFF" Margin="0,0,0,4"/>
+                        <Grid Margin="0,1">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="Wi-Fi Signal:" FontSize="9.5" Foreground="#8FA3B8"/>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                <Ellipse Name="TipWifiSignalDot" Width="5" Height="5" Fill="#38E1B0" VerticalAlignment="Center" Margin="0,1,4,0"/>
+                                <TextBlock Name="TipWifiSignal" Text="--%" FontSize="9.5" FontWeight="SemiBold" Foreground="#D0E0F0"/>
+                            </StackPanel>
+                        </Grid>
+                        <Grid Margin="0,1">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="Link Speed:" FontSize="9.5" Foreground="#8FA3B8"/>
+                            <TextBlock Name="TipWifiLinkSpeed" Grid.Column="1" HorizontalAlignment="Right" Text="-- Mbps" FontSize="9.5" Foreground="#D0E0F0"/>
+                        </Grid>
+                        <Grid Margin="0,1">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="Band / Ch:" FontSize="9.5" Foreground="#8FA3B8"/>
+                            <TextBlock Name="TipWifiBandChannel" Grid.Column="1" HorizontalAlignment="Right" Text="--" FontSize="9.5" Foreground="#D0E0F0"/>
+                        </Grid>
+                    </StackPanel>
+
                     <Rectangle Height="1" Fill="#20FFFFFF" Margin="0,0,0,5"/>
 
                     <!-- Internet Health Monitor (3-Layer Check: Gateway, Internet, DNS) -->
@@ -748,11 +1044,16 @@ $unitDownInline  = $win.FindName('UnitDownInline')
 $valUpInline     = $win.FindName('ValUpInline')
 $unitUpInline    = $win.FindName('UnitUpInline')
 
-$tipAdapterName   = $win.FindName('TipAdapterName')
-$tipPingDot       = $win.FindName('TipPingDot')
-$tipPingText      = $win.FindName('TipPingText')
-$tipIpGateway     = $win.FindName('TipIpGateway')
-$tipHealthSection = $win.FindName('TipHealthSection')
+$tipAdapterName     = $win.FindName('TipAdapterName')
+$tipPingDot         = $win.FindName('TipPingDot')
+$tipPingText        = $win.FindName('TipPingText')
+$tipIpGateway       = $win.FindName('TipIpGateway')
+$tipWifiSection     = $win.FindName('TipWifiSection')
+$tipWifiSignalDot   = $win.FindName('TipWifiSignalDot')
+$tipWifiSignal      = $win.FindName('TipWifiSignal')
+$tipWifiLinkSpeed   = $win.FindName('TipWifiLinkSpeed')
+$tipWifiBandChannel = $win.FindName('TipWifiBandChannel')
+$tipHealthSection   = $win.FindName('TipHealthSection')
 $tipHealthSummary = $win.FindName('TipHealthSummary')
 $tipHealthGwDot   = $win.FindName('TipHealthGwDot')
 $tipHealthGwText  = $win.FindName('TipHealthGwText')
