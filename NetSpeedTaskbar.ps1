@@ -2514,7 +2514,10 @@ function Invoke-ClickAction([string]$action) {
             try { Show-AppUsageHistoryWindow 'Monthly' } catch { }
         }
         'Analytics' {
-            try { Show-AdvancedAnalyticsWindow 'Bandwidth' } catch { }
+            try { Show-UnifiedDashboardWindow -Page 'Overview' } catch { }
+        }
+        'Dashboard' {
+            try { Show-UnifiedDashboardWindow } catch { }
         }
         'MiniDash' {
             try { Set-MiniDashboardVisible (-not [bool]$script:Config.ShowMiniDashboard) $true } catch { }
@@ -3654,8 +3657,9 @@ $menuActions = New-Object System.Windows.Controls.MenuItem
 $menuActions.Header = 'Click Shortcuts'
 
 $actionOptions = @(
+    @{ Id = 'Dashboard';       Name = 'Open NetSpeedTaskbar Dashboard' },
     @{ Id = 'TaskMgr';         Name = 'Task Manager (Performance)' },
-    @{ Id = 'Analytics';       Name = 'Advanced Analytics Window' },
+    @{ Id = 'Analytics';       Name = 'Traffic Analytics (Dashboard)' },
     @{ Id = 'MiniDash';        Name = 'Toggle Floating Mini Dashboard' },
     @{ Id = 'AppUsage';        Name = 'Per-App Data Usage History' },
     @{ Id = 'NetworkSettings'; Name = 'Windows Network Settings' },
@@ -8930,6 +8934,13 @@ $menu.Items.Add($hdrStatus) | Out-Null
 $menu.Items.Add($hdrSpeed)  | Out-Null
 $menu.Items.Add((New-Object System.Windows.Controls.Separator)) | Out-Null
 
+$itemOpenDash = New-Object System.Windows.Controls.MenuItem
+$itemOpenDash.Header     = 'Open NetSpeedTaskbar Dashboard...'
+$itemOpenDash.FontWeight = [System.Windows.FontWeights]::SemiBold
+$itemOpenDash.Add_Click({ Show-UnifiedDashboardWindow })
+$menu.Items.Add($itemOpenDash) | Out-Null
+$menu.Items.Add((New-Object System.Windows.Controls.Separator)) | Out-Null
+
 # --- 2. NETWORK DIAGNOSTICS ---
 $catDiag = New-Object System.Windows.Controls.MenuItem
 $catDiag.Header = 'Network Diagnostics'
@@ -9328,6 +9339,11 @@ $catApp.Header = 'Application'
 
 $appSettingsSub = New-Object System.Windows.Controls.MenuItem
 $appSettingsSub.Header = 'Settings'
+$itemOpenSettingsPage = New-Object System.Windows.Controls.MenuItem
+$itemOpenSettingsPage.Header = 'Open Settings Page...'
+$itemOpenSettingsPage.Add_Click({ Show-UnifiedDashboardWindow -Page 'Settings' })
+$appSettingsSub.Items.Add($itemOpenSettingsPage) | Out-Null
+$appSettingsSub.Items.Add((New-Object System.Windows.Controls.Separator)) | Out-Null
 $appSettingsSub.Items.Add($menuRate)    | Out-Null
 $appSettingsSub.Items.Add($menuActions) | Out-Null
 $appSettingsSub.Items.Add((New-Object System.Windows.Controls.Separator)) | Out-Null
@@ -9355,6 +9371,14 @@ $win.Add_Closed({
         }
         if ($script:diagWindow -and $script:diagWindow.IsLoaded) {
             try { $script:diagWindow.Close() } catch { }
+        }
+        Stop-UnifiedDiagnostics
+        if ($script:dashWindow -and $script:dashWindow.IsLoaded) {
+            try { $script:dashWindow.Close() } catch { }
+        }
+        if ($script:tcpConnPs) {
+            try { $script:tcpConnPs.Dispose() } catch { }
+            $script:tcpConnPs = $null
         }
         if ($script:appUsageDirty) { Save-AppUsage }
         if ($script:appHistoryWindow -and $script:appHistoryWindow.IsLoaded) {
@@ -10281,9 +10305,12 @@ $timer.Add_Tick({
             }
         }
 
-        # Live update Floating Mini Dashboard & Advanced Analytics windows if open
+        # Live update Floating Mini Dashboard & Unified Application Window if open
         if ($script:miniDashUpdateAct) {
             try { & $script:miniDashUpdateAct $fmtDown $fmtUp $qScore } catch { }
+        }
+        if ($script:dashRefreshAct) {
+            try { & $script:dashRefreshAct $false } catch { }
         }
         if ($script:analyticsRefreshAct) {
             try { & $script:analyticsRefreshAct } catch { }
