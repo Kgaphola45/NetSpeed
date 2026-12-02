@@ -37,12 +37,13 @@ $verFile = Join-Path $srcDir 'version.json'
 if (Test-Path $verFile) {
     try {
         $vJson = Get-Content $verFile -Raw | ConvertFrom-Json
-        if ($vJson.ProductName)        { $meta.ProductName        = [string]$vJson.ProductName }
-        if ($vJson.DisplayName)        { $meta.DisplayName        = [string]$vJson.DisplayName }
+        if ($vJson.ProductName) { $meta.ProductName = [string]$vJson.ProductName }
+        if ($vJson.DisplayName) { $meta.DisplayName = [string]$vJson.DisplayName }
         if ($vJson.ProductDescription) { $meta.ProductDescription = [string]$vJson.ProductDescription }
-        if ($vJson.Version)            { $meta.Version            = [string]$vJson.Version }
-        if ($vJson.RepositoryUrl)      { $meta.RepositoryUrl      = [string]$vJson.RepositoryUrl }
-    } catch { }
+        if ($vJson.Version) { $meta.Version = [string]$vJson.Version }
+        if ($vJson.RepositoryUrl) { $meta.RepositoryUrl = [string]$vJson.RepositoryUrl }
+    }
+    catch { }
 }
 
 # Resolve verified publisher identity from the signed NetSpeedTaskbar.exe certificate or PE CompanyName
@@ -55,19 +56,21 @@ if ([string]::IsNullOrWhiteSpace($Publisher) -and (Test-Path $srcExe)) {
                 $Publisher = $Matches[1].Trim('"')
             }
         }
-    } catch { }
+    }
+    catch { }
     if ([string]::IsNullOrWhiteSpace($Publisher)) {
         try {
             $vi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($srcExe)
             if (-not [string]::IsNullOrWhiteSpace($vi.CompanyName)) {
                 $Publisher = $vi.CompanyName.Trim()
             }
-        } catch { }
+        }
+        catch { }
     }
 }
 
 $installDir = Join-Path $env:LOCALAPPDATA 'Programs\NetSpeedTaskbar'
-$isUpgrade  = Test-Path (Join-Path $installDir 'NetSpeedTaskbar.exe')
+$isUpgrade = Test-Path (Join-Path $installDir 'NetSpeedTaskbar.exe')
 
 if (-not $Quiet) {
     Write-Host "=========================================" -ForegroundColor Cyan
@@ -125,16 +128,16 @@ foreach ($f in $filesToCopy) {
 # 3. Create Start Menu Shortcut
 if (-not $Quiet) { Write-Host "[4/5] Creating Start Menu shortcut..." -ForegroundColor Yellow }
 $startMenuDir = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'
-$lnkPath      = Join-Path $startMenuDir 'NetSpeedTaskbar.lnk'
-$targetExe    = Join-Path $installDir 'NetSpeedTaskbar.exe'
-$iconPath     = Join-Path $installDir 'NetSpeedIcon.ico'
+$lnkPath = Join-Path $startMenuDir 'NetSpeedTaskbar.lnk'
+$targetExe = Join-Path $installDir 'NetSpeedTaskbar.exe'
+$iconPath = Join-Path $installDir 'NetSpeedIcon.ico'
 
 $wshShell = New-Object -ComObject WScript.Shell
 $shortcut = $wshShell.CreateShortcut($lnkPath)
-$shortcut.TargetPath       = $targetExe
+$shortcut.TargetPath = $targetExe
 $shortcut.WorkingDirectory = $installDir
-$shortcut.IconLocation     = "$iconPath,0"
-$shortcut.Description      = $meta.ProductDescription
+$shortcut.IconLocation = "$iconPath,0"
+$shortcut.Description = $meta.ProductDescription
 $shortcut.Save()
 
 # 4. Register in Windows 11 "Installed Apps" (HKCU - zero UAC elevation required)
@@ -148,15 +151,17 @@ $totalSizeKB = 0
 try {
     $sizeBytes = (Get-ChildItem -Path $installDir -Recurse -File | Measure-Object -Property Length -Sum).Sum
     $totalSizeKB = [int][Math]::Ceiling($sizeBytes / 1024)
-} catch { $totalSizeKB = 2048 }
+}
+catch { $totalSizeKB = 2048 }
 
 $uninstExe = Join-Path $installDir 'Uninstall-NetSpeedTaskbar.exe'
 $uninstPs1 = Join-Path $installDir 'Uninstall-NetSpeedTaskbar.ps1'
 if (Test-Path $uninstExe) {
-    $uninstallCmd      = "`"$uninstExe`""
+    $uninstallCmd = "`"$uninstExe`""
     $quietUninstallCmd = "`"$uninstExe`" -Quiet"
-} else {
-    $uninstallCmd      = "powershell.exe -NoProfile -WindowStyle Hidden -File `"$uninstPs1`""
+}
+else {
+    $uninstallCmd = "powershell.exe -NoProfile -WindowStyle Hidden -File `"$uninstPs1`""
     $quietUninstallCmd = "powershell.exe -NoProfile -WindowStyle Hidden -File `"$uninstPs1`" -Quiet"
 }
 
@@ -190,7 +195,8 @@ if (-not $NoLaunch -and (Test-Path $targetExe)) {
     if (-not $Quiet) { Write-Host "Launching NetSpeedTaskbar..." -ForegroundColor Green }
     try {
         Start-Process -FilePath $targetExe -WorkingDirectory $installDir -ErrorAction Stop
-    } catch {
+    }
+    catch {
         if (-not $Quiet) {
             Write-Host ""
             Write-Host "Could not launch $targetExe" -ForegroundColor Red
