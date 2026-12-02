@@ -874,6 +874,7 @@ $defaultConfig = @{
     Left               = $null
     Top                = $null
     Locked             = $false
+    AutoDockToTray     = $false            # Automatically dock beside TrayNotifyWnd & nudge as tray expands/contracts
     PinnedMonitor      = ''                # '' = Auto (unpinned), or monitor DeviceName (e.g. \\.\DISPLAY2)
     LastMonitor        = ''                # Last monitor DeviceName used (preserves monitor across display changes)
     MonitorPositions   = @{}               # Per-monitor relative offsets (OffsetRight, OffsetBottom) keyed by DeviceName
@@ -963,6 +964,7 @@ function Load-Config {
             if ($null -ne $cfg.AlertDisconnectSeconds)     { $cfg.AlertDisconnectSeconds     = [int]$cfg.AlertDisconnectSeconds }      else { $cfg.AlertDisconnectSeconds     = 30 }
             if ($null -ne $cfg.AlertCooldownSeconds)       { $cfg.AlertCooldownSeconds       = [int]$cfg.AlertCooldownSeconds }        else { $cfg.AlertCooldownSeconds       = 60 }
             if ($null -ne $cfg.AutoHideFullscreen) { $cfg.AutoHideFullscreen = [bool]$cfg.AutoHideFullscreen } else { $cfg.AutoHideFullscreen = $true }
+            if ($null -ne $cfg.AutoDockToTray)     { $cfg.AutoDockToTray     = [bool]$cfg.AutoDockToTray }     else { $cfg.AutoDockToTray     = $false }
             if ($null -ne $cfg.ClickThrough)       { $cfg.ClickThrough       = [bool]$cfg.ClickThrough }       else { $cfg.ClickThrough       = $false }
             if ($null -ne $cfg.ShowTrayIcon)       { $cfg.ShowTrayIcon       = [bool]$cfg.ShowTrayIcon }       else { $cfg.ShowTrayIcon       = $false }
             if ($null -ne $cfg.ShowTaskbarWidget)  { $cfg.ShowTaskbarWidget  = [bool]$cfg.ShowTaskbarWidget }  else { $cfg.ShowTaskbarWidget  = $true }
@@ -2132,6 +2134,7 @@ function Set-FontSizePreset([string]$preset) {
         $win.Width  = $p.StackedW
         $win.Height = $p.StackedH
     }
+    if ($script:Config.AutoDockToTray) { Update-SmartAutoDock $true }
 }
 
 function Set-LayoutMode {
@@ -2152,6 +2155,7 @@ function Set-LayoutMode {
         $win.Height = $p.StackedH
         $script:Config.Layout = 'Stacked'
     }
+    if ($script:Config.AutoDockToTray) { Update-SmartAutoDock $true }
 }
 
 function Set-WidgetOpacity([double]$val) {
@@ -2340,8 +2344,83 @@ function Restore-PositionOnScreen {
     }
 }
 
+function Get-TaskbarAlignment {
+    try {
+        $v = (Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' -Name 'TaskbarAl' -ErrorAction SilentlyContinue).TaskbarAl
+        if ($null -ne $v) { return [int]$v }
+    } catch { }
+    return 1 # Windows 11 default: Center
+}
+
+$script:lastTaskbarAlign = Get-TaskbarAlignment
+
+function Update-SmartAutoDock {
+    param([bool]$force = $false)
+    if (-not $script:Config.AutoDockToTray) { return }
+    try {
+        # Resolve target monitor (Pinned -> LastMonitor -> Primary)
+        $targetScreen = $null
+        if (-not [string]::IsNullOrWhiteSpace($script:Config.PinnedMonitor)) {
+            $targetScreen = Find-ScreenByDeviceName $script:Config.PinnedMonitor
+        }
+        if (-not $targetScreen -and -not [string]::IsNullOrWhiteSpace($script:Config.LastMonitor)) {
+            $targetScreen = Find-ScreenByDeviceName $script:Config.LastMonitor
+        }
+        if (-not $targetScreen) {
+            $targetScreen = [System.Windows.Forms.Screen]::PrimaryScreen
+        }
+
+        $scale = Get-WpfScaleFactor
+        $phys  = $targetScreen.Bounds
+        $bDip  = Get-ScreenDipBounds $targetScreen
+        $winW  = if ($win.ActualWidth -gt 0)  { $win.ActualWidth }  else { $win.Width }
+        $winH  = if ($win.ActualHeight -gt 0) { $win.ActualHeight } else { $win.Height }
+
+        $dock = [Win32]::GetTaskbarDockInfo($phys.Left, $phys.Top, $phys.Right, $phys.Bottom, $targetScreen.Primary)
+        $curAlign = Get-TaskbarAlignment
+        if ($curAlign -ne $script:lastTaskbarAlign) {
+            $script:lastTaskbarAlign = $curAlign
+            $force = $true
+        }
+
+        $gapDip = 8.0
+        if ($dock -and $dock.Found -and $dock.HasNotifyRect) {
+            $notifyLeftDip = $dock.NotifyLeft / $scale
+            $trayLeftDip   = $dock.TrayLeft / $scale
+            $trayTopDip    = $dock.TrayTop / $scale
+            $trayHDip      = ($dock.TrayBottom - $dock.TrayTop) / $scale
+
+            $targetLeft = [Math]::Max($trayLeftDip + 12.0, ($notifyLeftDip - $winW - $gapDip))
+            $targetTop  = if ($trayHDip -ge 20.0) {
+                $trayTopDip + [Math]::Max(0.0, ($trayHDip - $winH) / 2.0)
+            } else {
+                $bDip.Bottom - $winH - 4.0
+            }
+        } else {
+            # Graceful fallback when TrayNotifyWnd is unavailable (e.g. secondary monitor without notify tray or auto-hide collapsed)
+            $fallbackMargin = if ($targetScreen.Primary) { 240.0 } else { 110.0 }
+            $targetLeft = [Math]::Max($bDip.Left + 10.0, ($bDip.Right - $winW - $fallbackMargin))
+            $targetTop  = if ($bDip.IsAutoHide) {
+                $bDip.Bottom - $winH - 4.0
+            } else {
+                $bDip.WorkBottom + [Math]::Max(0.0, ($bDip.TaskbarHeight - $winH) / 2.0)
+            }
+        }
+
+        if ($force -or [Math]::Abs($win.Left - $targetLeft) -ge 1.5 -or [Math]::Abs($win.Top - $targetTop) -ge 1.5) {
+            $win.Left = $targetLeft
+            $win.Top  = $targetTop
+        }
+    } catch { }
+}
+
 function Reconcile-MonitorPosition {
     try {
+        # 0. If Smart Auto-Dock Next to System Tray is active, dock dynamically beside TrayNotifyWnd
+        if ($script:Config.AutoDockToTray) {
+            Update-SmartAutoDock $true
+            return
+        }
         # 1. If pinned to a specific monitor, honor it if connected; otherwise fall back to Primary without losing the pin
         if (-not [string]::IsNullOrWhiteSpace($script:Config.PinnedMonitor)) {
             $pinnedScr = Find-ScreenByDeviceName $script:Config.PinnedMonitor
@@ -2457,6 +2536,10 @@ $container.Add_MouseLeftButtonDown({
     if (-not $script:Config.Locked) {
         try {
             $win.DragMove()
+            if ($script:Config.AutoDockToTray) {
+                $script:Config.AutoDockToTray = $false
+                if ($menuAutoDock) { $menuAutoDock.IsChecked = $false }
+            }
             Save-PerMonitorPosition -screen (Get-CurrentScreen) -saveNow $true
         } catch { }
     }
@@ -7469,6 +7552,20 @@ $catAppear.Items.Add($menuSize)         | Out-Null
 $catAppear.Items.Add($menuOpacity)      | Out-Null
 $catAppear.Items.Add((New-Object System.Windows.Controls.Separator)) | Out-Null
 $catAppear.Items.Add($menuLock)         | Out-Null
+
+$menuAutoDock = New-Object System.Windows.Controls.MenuItem
+$menuAutoDock.Header      = 'Auto-Dock Next to System Tray'
+$menuAutoDock.IsCheckable = $true
+$menuAutoDock.IsChecked   = [bool]$script:Config.AutoDockToTray
+$menuAutoDock.ToolTip     = 'Tracks Shell_TrayWnd & TrayNotifyWnd bounds and automatically nudges beside the system tray'
+$menuAutoDock.Add_Click({
+    $script:Config.AutoDockToTray = $menuAutoDock.IsChecked
+    Save-Config
+    if ($script:Config.AutoDockToTray) {
+        Update-SmartAutoDock $true
+    }
+})
+$catAppear.Items.Add($menuAutoDock)     | Out-Null
 $catAppear.Items.Add($menuSnap)         | Out-Null
 $catAppear.Items.Add($menuPinMonitor)   | Out-Null
 $catAppear.Items.Add((New-Object System.Windows.Controls.Separator)) | Out-Null
@@ -8118,9 +8215,12 @@ $timer.Add_Tick({
     Check-HealthMonitorSample
     Check-AppUsageSnapshot
 
-    # Asynchronous Non-Blocking Ping & Auto-Theme Taskbar Check (every ~2 seconds)
+    # Asynchronous Non-Blocking Ping, Auto-Dock & Auto-Theme Taskbar Check (every ~2 seconds)
     $script:tickCounter++
     if ($script:tickCounter % 2 -eq 0) {
+        if ($script:Config.AutoDockToTray) {
+            Update-SmartAutoDock $false
+        }
         if ($script:Config.Theme -eq 'Auto') {
             $curLight = Get-TaskbarIsLight
             if ($curLight -ne $script:lastTaskbarIsLight) {
