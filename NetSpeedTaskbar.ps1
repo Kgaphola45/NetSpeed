@@ -2397,6 +2397,13 @@ function Check-HealthMonitorSample {
                 $script:healthData = $h
                 $script:lastHealthCheckTime = [DateTime]::Now
 
+                # Record Internet RTT / loss into rolling Connection Quality window
+                if ($h.Internet.Ok -and $h.Internet.Ms -ge 0) {
+                    Record-QualityPingSample ([int]$h.Internet.Ms)
+                } elseif ($h.ShortStatus -notin 'ICMP Blocked') {
+                    Record-QualityPingSample -1
+                }
+
                 # Optional Outage / Recovery Native Windows Notification (debounced to 2 consecutive failures)
                 if ($h.OverallState -eq 'Fail') {
                     $script:healthFailStreak++
@@ -2428,6 +2435,197 @@ function Check-HealthMonitorSample {
                 $script:healthAsync = $null
             }
         }
+    }
+}
+
+# ------------------------------------------------------------------------------
+# 8c. Connection Quality Score (0-100: Latency, Jitter, Packet Loss, DNS, Link Speed)
+# ------------------------------------------------------------------------------
+$script:qualityPingHistory = New-Object 'System.Collections.Generic.List[int]' # >=0 = RTT ms, -1 = lost/failed
+$script:currentLinkMbps    = 0.0
+$script:currentQuality     = $null
+
+function Record-QualityPingSample([int]$rttMs) {
+    $script:qualityPingHistory.Add($rttMs)
+    while ($script:qualityPingHistory.Count -gt 20) {
+        $script:qualityPingHistory.RemoveAt(0)
+    }
+}
+
+function Compute-ConnectionQualityScore {
+    param([bool]$hasActiveAdapter = $true)
+
+    if (-not $hasActiveAdapter) {
+        return [PSCustomObject]@{
+            Score      = 0
+            Label      = 'Offline'
+            Tier       = 'Offline'
+            LatencyMs  = -1
+            JitterMs   = -1
+            LossPct    = 100.0
+            DnsMs      = -1
+            LinkMbps   = 0.0
+        }
+    }
+
+    $h = $script:healthData
+
+    # Hard outage checks from 3-layer Health Monitor
+    if ($script:Config.HealthMonitorEnabled -and $h) {
+        if ($h.ShortStatus -in 'No Adapter', 'No Gateway', 'Gateway Down') {
+            return [PSCustomObject]@{
+                Score     = 0
+                Label     = 'Offline'
+                Tier      = 'Offline'
+                LatencyMs = -1
+                JitterMs  = -1
+                LossPct   = 100.0
+                DnsMs     = -1
+                LinkMbps  = $script:currentLinkMbps
+            }
+        }
+    }
+
+    # 1. Packet Loss & Jitter from rolling ping history (last 20 samples)
+    $totalSamples = $script:qualityPingHistory.Count
+    $lostCount    = 0
+    $goodRtts     = New-Object 'System.Collections.Generic.List[int]'
+    foreach ($v in $script:qualityPingHistory) {
+        if ($v -lt 0) { $lostCount++ } else { $goodRtts.Add($v) }
+    }
+    $lossPct = if ($totalSamples -gt 0) { ($lostCount / [double]$totalSamples) * 100.0 } else { 0.0 }
+
+    $jitterMs = -1.0
+    if ($goodRtts.Count -ge 2) {
+        $diffSum = 0.0
+        for ($i = 1; $i -lt $goodRtts.Count; $i++) {
+            $diffSum += [Math]::Abs($goodRtts[$i] - $goodRtts[$i - 1])
+        }
+        $jitterMs = $diffSum / ($goodRtts.Count - 1)
+    } elseif ($goodRtts.Count -eq 1) {
+        $jitterMs = 0.0
+    }
+
+    # 2. Latency (30 pts) - prefer Internet RTT from Health Monitor, fallback to current ping
+    $latencyMs = -1
+    if ($script:Config.HealthMonitorEnabled -and $h -and $h.Internet.Ok -and $h.Internet.Ms -ge 0) {
+        $latencyMs = [int]$h.Internet.Ms
+    } elseif ($null -ne $script:currentPing -and $script:currentPing -ge 0) {
+        $latencyMs = [int]$script:currentPing
+    } elseif ($goodRtts.Count -gt 0) {
+        $latencyMs = $goodRtts[$goodRtts.Count - 1]
+    }
+
+    $latPts = 0.0
+    if ($latencyMs -lt 0) {
+        $latPts = 0.0
+    } elseif ($latencyMs -le 25) {
+        $latPts = 30.0
+    } elseif ($latencyMs -le 200) {
+        $latPts = 30.0 - (($latencyMs - 25.0) / 175.0) * 25.0
+    } elseif ($latencyMs -le 400) {
+        $latPts = 5.0 - (($latencyMs - 200.0) / 200.0) * 5.0
+    } else {
+        $latPts = 0.0
+    }
+
+    # 3. Jitter (20 pts)
+    $jitPts = 18.0
+    if ($jitterMs -ge 0) {
+        if ($jitterMs -le 5.0) {
+            $jitPts = 20.0
+        } elseif ($jitterMs -le 50.0) {
+            $jitPts = 20.0 - (($jitterMs - 5.0) / 45.0) * 20.0
+        } else {
+            $jitPts = 0.0
+        }
+    }
+
+    # 4. Packet Loss (25 pts)
+    $lossPts = 25.0
+    if ($lossPct -le 0.0) {
+        $lossPts = 25.0
+    } elseif ($lossPct -le 10.0) {
+        $lossPts = 25.0 - ($lossPct / 10.0) * 20.0
+    } elseif ($lossPct -le 25.0) {
+        $lossPts = 5.0 - (($lossPct - 10.0) / 15.0) * 5.0
+    } else {
+        $lossPts = 0.0
+    }
+
+    # 5. DNS Time (15 pts)
+    $dnsMs  = -1
+    $dnsPts = 12.0 # Neutral default if health monitor disabled or still checking
+    if ($script:Config.HealthMonitorEnabled -and $h) {
+        if ($h.Dns.Ok -and $h.Dns.Ms -ge 0) {
+            $dnsMs = [int]$h.Dns.Ms
+            if ($dnsMs -le 40) {
+                $dnsPts = 15.0
+            } elseif ($dnsMs -le 250) {
+                $dnsPts = 15.0 - (($dnsMs - 40.0) / 210.0) * 12.0
+            } elseif ($dnsMs -le 600) {
+                $dnsPts = 3.0 - (($dnsMs - 250.0) / 350.0) * 3.0
+            } else {
+                $dnsPts = 0.0
+            }
+        } else {
+            $dnsMs  = -1
+            $dnsPts = 0.0
+        }
+    }
+
+    # 6. Link Speed (10 pts)
+    $linkMbps = [double]$script:currentLinkMbps
+    $linkPts  = 7.0 # Neutral default if unknown
+    if ($linkMbps -gt 0) {
+        if ($linkMbps -ge 300.0) {
+            $linkPts = 10.0
+        } elseif ($linkMbps -ge 100.0) {
+            $linkPts = 8.0 + (($linkMbps - 100.0) / 200.0) * 2.0
+        } elseif ($linkMbps -ge 50.0) {
+            $linkPts = 5.0 + (($linkMbps - 50.0) / 50.0) * 3.0
+        } elseif ($linkMbps -ge 10.0) {
+            $linkPts = 2.0 + (($linkMbps - 10.0) / 40.0) * 3.0
+        } else {
+            $linkPts = ($linkMbps / 10.0) * 2.0
+        }
+    }
+
+    $rawScore = [int][Math]::Round($latPts + $jitPts + $lossPts + $dnsPts + $linkPts)
+    $score    = [Math]::Max(0, [Math]::Min(100, $rawScore))
+
+    # Apply caps when specific critical layers are failing
+    if ($script:Config.HealthMonitorEnabled -and $h) {
+        if ($h.ShortStatus -eq 'No Internet') {
+            $score = [Math]::Min($score, 15)
+        } elseif ($h.ShortStatus -eq 'DNS Failed') {
+            $score = [Math]::Min($score, 35)
+        }
+    }
+
+    $tier  = 'Poor'
+    $label = 'Poor'
+    if ($score -ge 85) {
+        $tier = 'Excellent'; $label = 'Excellent'
+    } elseif ($score -ge 70) {
+        $tier = 'Good'; $label = 'Good'
+    } elseif ($score -ge 50) {
+        $tier = 'Fair'; $label = 'Fair'
+    } elseif ($score -gt 0) {
+        $tier = 'Poor'; $label = 'Poor'
+    } else {
+        $tier = 'Offline'; $label = 'Offline'
+    }
+
+    return [PSCustomObject]@{
+        Score     = $score
+        Label     = $label
+        Tier      = $tier
+        LatencyMs = $latencyMs
+        JitterMs  = if ($jitterMs -ge 0) { [int][Math]::Round($jitterMs) } else { -1 }
+        LossPct   = [Math]::Round($lossPct, 1)
+        DnsMs     = $dnsMs
+        LinkMbps  = [Math]::Round($linkMbps, 0)
     }
 }
 
