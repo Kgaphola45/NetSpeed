@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     NetSpeedTaskbar - Windows 11 Native Network Speed Taskbar Widget
 .DESCRIPTION
@@ -1427,6 +1427,24 @@ $xaml = @"
 
                     <Rectangle Height="1" Fill="#20FFFFFF" Margin="0,0,0,5"/>
 
+                    <!-- Connection Quality Score (0-100 Colored Badge) -->
+                    <StackPanel Name="TipQualitySection" Margin="0,0,0,5">
+                        <Grid Margin="0,1">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="Quality Score:" FontSize="10" Foreground="#8FA3B8" VerticalAlignment="Center"/>
+                            <Border Name="TipQualityBadge" Grid.Column="1" HorizontalAlignment="Right"
+                                    Background="#26808080" BorderBrush="#66808080" BorderThickness="1"
+                                    CornerRadius="9" Padding="7,1">
+                                <TextBlock Name="TipQualityText" Text="-- · Checking" FontSize="9.5" FontWeight="SemiBold" Foreground="#A0B4C8" Typography.NumeralAlignment="Tabular"/>
+                            </Border>
+                        </Grid>
+                        <TextBlock Name="TipQualityMeta" Text="Jitter: -- · Loss: --" FontSize="9" Foreground="#6C7F94" HorizontalAlignment="Right" Margin="0,1,0,0"/>
+                        <Rectangle Height="1" Fill="#20FFFFFF" Margin="0,4,0,0"/>
+                    </StackPanel>
+
                     <!-- Internet Health Monitor (3-Layer Check: Gateway, Internet, DNS) -->
                     <StackPanel Name="TipHealthSection" Margin="0,0,0,5">
                         <Grid Margin="0,1">
@@ -1696,6 +1714,9 @@ $tipWifiSignalDot   = $win.FindName('TipWifiSignalDot')
 $tipWifiSignal      = $win.FindName('TipWifiSignal')
 $tipWifiLinkSpeed   = $win.FindName('TipWifiLinkSpeed')
 $tipWifiBandChannel = $win.FindName('TipWifiBandChannel')
+$tipQualityBadge    = $win.FindName('TipQualityBadge')
+$tipQualityText     = $win.FindName('TipQualityText')
+$tipQualityMeta     = $win.FindName('TipQualityMeta')
 $tipHealthSection   = $win.FindName('TipHealthSection')
 $tipHealthSummary = $win.FindName('TipHealthSummary')
 $tipHealthGwDot   = $win.FindName('TipHealthGwDot')
@@ -2904,6 +2925,10 @@ $menu.Items.Add($menuPing) | Out-Null
 $menuHealth = New-Object System.Windows.Controls.MenuItem
 $menuHealth.Header = 'Internet Health Monitor'
 
+$itemHealthQuality = New-Object System.Windows.Controls.MenuItem
+$itemHealthQuality.Header    = 'Quality:  Checking...'
+$itemHealthQuality.IsEnabled = $false
+
 $itemHealthOverall = New-Object System.Windows.Controls.MenuItem
 $itemHealthOverall.Header    = 'Status: Checking...'
 $itemHealthOverall.IsEnabled = $false
@@ -3075,6 +3100,13 @@ $menuHealthDnsHost.Items.Add($itemHealthDnsCustom) | Out-Null
 function Update-HealthMenuUI {
     $itemHealthEnable.IsChecked = [bool]$script:Config.HealthMonitorEnabled
     $itemHealthAlert.IsChecked  = [bool]$script:Config.HealthAlertEnabled
+    if ($script:currentQuality) {
+        $q = $script:currentQuality
+        $jitStr = if ($q.JitterMs -ge 0) { "$($q.JitterMs) ms" } else { '--' }
+        $itemHealthQuality.Header = ("Quality:  {0}/100 ({1}) | Jitter: {2} | Loss: {3:0.#}%" -f $q.Score, $q.Label, $jitStr, $q.LossPct)
+    } else {
+        $itemHealthQuality.Header = 'Quality:  Checking...'
+    }
     if (-not $script:Config.HealthMonitorEnabled) {
         $itemHealthOverall.Header = 'Status: Disabled'
         $itemHealthGw.Header      = 'Gateway:  --'
@@ -3102,6 +3134,7 @@ $menuHealth.Add_SubmenuOpened({
     Update-HealthMenuUI
 })
 
+$menuHealth.Items.Add($itemHealthQuality) | Out-Null
 $menuHealth.Items.Add($itemHealthOverall) | Out-Null
 $menuHealth.Items.Add($itemHealthGw) | Out-Null
 $menuHealth.Items.Add($itemHealthNet) | Out-Null
@@ -4939,8 +4972,14 @@ $timer.Add_Tick({
                         $reply = $script:pingTask.Result
                         if ($reply.Status -eq [System.Net.NetworkInformation.IPStatus]::Success) {
                             $script:currentPing = [int]$reply.RoundtripTime
+                            if (-not $script:Config.HealthMonitorEnabled) {
+                                Record-QualityPingSample $script:currentPing
+                            }
                         } else {
                             $script:currentPing = -1
+                            if (-not $script:Config.HealthMonitorEnabled) {
+                                Record-QualityPingSample -1
+                            }
                         }
                     } catch {
                         $script:currentPing = -1
@@ -5138,6 +5177,11 @@ $timer.Add_Tick({
 
                         $rxMbps = [int]$wifi.RxMbps
                         $txMbps = [int]$wifi.TxMbps
+                        if ($rxMbps -gt 0) {
+                            $script:currentLinkMbps = [double]$rxMbps
+                        } elseif ($iface.Speed -gt 0) {
+                            $script:currentLinkMbps = [double]$iface.Speed / 1000000.0
+                        }
                         if ($rxMbps -gt 0 -and $txMbps -gt 0) {
                             $tipWifiLinkSpeed.Text = ('{0}{1} / {2}{3} Mbps' -f $arrowDown, $rxMbps, $arrowUp, $txMbps)
                         } elseif ($rxMbps -gt 0) {
@@ -5166,6 +5210,11 @@ $timer.Add_Tick({
                 }
             } else {
                 $tipAdapterName.Text = "$($iface.Name) (Ethernet)"
+                if ($iface.Speed -gt 0) {
+                    $script:currentLinkMbps = [double]$iface.Speed / 1000000.0
+                } else {
+                    $script:currentLinkMbps = 0.0
+                }
                 if ($tipWifiSection) { $tipWifiSection.Visibility = [System.Windows.Visibility]::Collapsed }
             }
 
@@ -5185,10 +5234,47 @@ $timer.Add_Tick({
                 }
             } catch { }
         } else {
-            $script:currentGateway = $null
+            $script:currentGateway  = $null
+            $script:currentLinkMbps = 0.0
             $tipAdapterName.Text = 'Disconnected'
             if ($tipIpGateway) { $tipIpGateway.Text = '-- / --' }
             if ($tipWifiSection) { $tipWifiSection.Visibility = [System.Windows.Visibility]::Collapsed }
+        }
+
+        # Compute & Update Connection Quality Score (0-100 Colored Badge)
+        $hasActiveNet = ($activeIfaces.Count -gt 0)
+        $qScore = Compute-ConnectionQualityScore -hasActiveAdapter $hasActiveNet
+        $script:currentQuality = $qScore
+        if ($tipQualityBadge -and $tipQualityText) {
+            $midDot = [char]0x00B7
+            $tipQualityText.Text = "$($qScore.Score) $midDot $($qScore.Label)"
+            switch ($qScore.Tier) {
+                'Excellent' {
+                    $tipQualityBadge.Background  = $brushConverter.ConvertFromString('#2638E1B0')
+                    $tipQualityBadge.BorderBrush = $brushConverter.ConvertFromString('#8038E1B0')
+                    $tipQualityText.Foreground   = $brushConverter.ConvertFromString('#38E1B0')
+                }
+                'Good' {
+                    $tipQualityBadge.Background  = $brushConverter.ConvertFromString('#2660CDFF')
+                    $tipQualityBadge.BorderBrush = $brushConverter.ConvertFromString('#8060CDFF')
+                    $tipQualityText.Foreground   = $brushConverter.ConvertFromString('#60CDFF')
+                }
+                'Fair' {
+                    $tipQualityBadge.Background  = $brushConverter.ConvertFromString('#26FFA447')
+                    $tipQualityBadge.BorderBrush = $brushConverter.ConvertFromString('#80FFA447')
+                    $tipQualityText.Foreground   = $brushConverter.ConvertFromString('#FFA447')
+                }
+                default {
+                    $tipQualityBadge.Background  = $brushConverter.ConvertFromString('#26FF4D4D')
+                    $tipQualityBadge.BorderBrush = $brushConverter.ConvertFromString('#80FF4D4D')
+                    $tipQualityText.Foreground   = $brushConverter.ConvertFromString('#FF6B7A')
+                }
+            }
+            if ($tipQualityMeta) {
+                $jitTxt  = if ($qScore.JitterMs -ge 0) { "$($qScore.JitterMs) ms" } else { '--' }
+                $linkTxt = if ($qScore.LinkMbps -gt 0) { " $midDot $($qScore.LinkMbps) Mbps" } else { '' }
+                $tipQualityMeta.Text = ("Jitter: {0} {1} Loss: {2:0.#}%{3}" -f $jitTxt, $midDot, $qScore.LossPct, $linkTxt)
+            }
         }
 
         # Update 3-Layer Internet Health Monitor Section & Taskbar Indicator Dot
