@@ -1490,7 +1490,17 @@ $xaml = @"
                             <ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
                         <TextBlock Text="Top Consumer:" FontSize="10" Foreground="#8FA3B8"/>
-                        <TextBlock Name="TipTopConsumer" Grid.Column="1" HorizontalAlignment="Right" Text="Scanning..." FontSize="10" FontWeight="SemiBold" Foreground="#60CDFF" TextTrimming="CharacterEllipsis" MaxWidth="130"/>
+                        <TextBlock Name="TipTopConsumer" Grid.Column="1" HorizontalAlignment="Right" Text="Scanning..." FontSize="10" FontWeight="SemiBold" Foreground="#60CDFF" TextTrimming="CharacterEllipsis" MaxWidth="138"/>
+                    </Grid>
+
+                    <!-- Top App This Month -->
+                    <Grid Margin="0,1">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="Top This Month:" FontSize="10" Foreground="#8FA3B8"/>
+                        <TextBlock Name="TipTopMonthApp" Grid.Column="1" HorizontalAlignment="Right" Text="Collecting..." FontSize="10" FontWeight="SemiBold" Foreground="#D177FF" TextTrimming="CharacterEllipsis" MaxWidth="138"/>
                     </Grid>
 
                     <!-- Session Data: Download -->
@@ -1990,6 +2000,9 @@ function Invoke-ClickAction([string]$action) {
         'TaskMgr' {
             try { Start-Process taskmgr.exe } catch { }
         }
+        'AppUsage' {
+            try { Show-AppUsageHistoryWindow 'Monthly' } catch { }
+        }
         'NetworkSettings' {
             try { Start-Process 'ms-settings:network' } catch { }
         }
@@ -2486,6 +2499,7 @@ $menuActions.Header = 'Click Shortcuts'
 
 $actionOptions = @(
     @{ Id = 'TaskMgr';         Name = 'Task Manager (Performance)' },
+    @{ Id = 'AppUsage';        Name = 'Per-App Data Usage History' },
     @{ Id = 'NetworkSettings'; Name = 'Windows Network Settings' },
     @{ Id = 'Connections';     Name = 'Network Connections (ncpa.cpl)' },
     @{ Id = 'Snap';            Name = 'Snap to Taskbar' }
